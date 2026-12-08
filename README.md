@@ -23,7 +23,7 @@ in-app navigation inside the desktop shell.
 
 ## Prerequisites
 
-- Node.js 24 and pnpm 12.6.0
+- Node.js 26 and pnpm 12.15.0
 - Rust 1.90 or later (`rustup`, `cargo`, `rustc`)
 - Windows build tooling for Tauri
 - Microsoft WebView2 Runtime on Windows
