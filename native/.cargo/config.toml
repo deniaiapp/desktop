@@ -1,0 +1,7 @@
+# Links with the lld that ships with rustc instead of MSVC's link.exe, which
+# is much slower on the large debug binary and its PDB.
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"
+
+[target.aarch64-pc-windows-msvc]
+linker = "rust-lld.exe"

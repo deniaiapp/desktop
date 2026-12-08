@@ -1,0 +1,24 @@
+[package]
+name = "deni-api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytes = "1.12.1"
+futures-util = "0.3.34"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "json", "stream", "http2", "multipart"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+thiserror = "2.0.21"
+url = "2.5.8"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+deni-auth = { path = "../deni-auth" }
+tokio = { version = "1.54.1", features = ["rt", "macros", "time", "rt-multi-thread"] }
+uuid = { version = "1.29.2", features = ["v4"] }

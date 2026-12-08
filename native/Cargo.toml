@@ -1,0 +1,17 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+# Dependencies keep only line tables: backtraces still show file and line,
+# while the PDB and link time shrink. Workspace crates keep full debug info.
+[profile.dev.package."*"]
+debug = "line-tables-only"

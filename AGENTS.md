@@ -13,6 +13,14 @@ This repository is a small Tauri desktop shell for `https://deniai.app/chat`.
 
 There is no separate frontend app in this repo; the desktop shell loads the hosted site directly.
 
+A native rewrite (GPUI, no WebView) is in progress next to it and does not
+affect the Tauri build or its release workflows:
+
+- `native/`: Cargo workspace of the native app (`crates/deni-api`,
+  `crates/deni-auth`, `crates/app` → binary `deni-ai`). See `native/README.md`.
+- `spike/gpui-shell/`: the stage 0 prototype (scripted replies).
+- `docs/native-gpui-design.md`: the design and the progress of each stage.
+
 ## Build, Test, and Development Commands
 
 - `pnpm install`: install JS-side dependencies
