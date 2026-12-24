@@ -15,7 +15,7 @@ app at `https://deniai.app/chat`.
 
 ## Development Setup
 
-1. Install Node.js 26 and pnpm 12.15.0.
+1. Install Node.js 26 and pnpm 12.30.1.
 2. Install Rust 1.90 or later.
 3. Install the Windows tooling required by Tauri.
 4. Ensure Microsoft WebView2 Runtime is available.
