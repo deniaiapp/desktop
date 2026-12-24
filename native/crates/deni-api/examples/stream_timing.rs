@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use deni_api::types::{ChatMessage, SendMessage};
+use deni_api::types::{ChatMessage, ChatOptions, SendMessage};
 use deni_api::{ApiClient, ClientIdentity, TokenSource};
 use futures_util::future::BoxFuture;
 
@@ -33,6 +33,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         base,
         ClientIdentity::current("0.1.0"),
         Arc::new(Fixed(tokens.access_token)),
+        || "en",
     );
     let question = std::env::args()
         .nth(1)
@@ -42,7 +43,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok(id) => id,
         Err(_) => {
             let id = uuid_v4();
-            api.create_chat(&id).await?;
+            api.create_chat(&id, None).await?;
             id
         }
     };
@@ -50,11 +51,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut stream = api
         .send_message(&SendMessage {
             id: chat_id.clone(),
-            messages: vec![ChatMessage::user_text(uuid_v4(), question)],
-            trigger: "submit-message",
+            messages: vec![ChatMessage::user(uuid_v4(), question, &[])],
             model: api.models().await?.default_model,
-            web_search: false,
-            reasoning_effort: Some("high".into()),
+            options: ChatOptions {
+                reasoning_effort: Some("high".into()),
+                ..Default::default()
+            },
+            visual_layout: "simple",
+            ..Default::default()
         })
         .await?;
     while let Some(chunk) = stream.next().await {

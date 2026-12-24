@@ -1,20 +1,33 @@
 //! Deni AI Desktop (native, GPUI). See `docs/native-gpui-design.md`.
 
+// The theme is one large `json!`.
+#![recursion_limit = "512"]
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod aizome;
+mod answer;
 mod app;
+mod chat;
 mod config;
+mod dates;
 mod desktop;
+mod errors;
+mod export;
 mod fonts;
-mod messages;
-mod popup;
+mod i18n;
+mod motion;
+mod pages;
+mod palette;
+mod read_aloud;
+mod rich;
+mod run;
 mod runtime;
 mod services;
-mod settings_view;
 mod shell;
+mod store;
 mod theme;
+mod tokens;
 mod tracked_text;
+mod ui;
 
 use std::borrow::Cow;
 
@@ -26,34 +39,98 @@ use gpui_kit::*;
 gpui_kit::assets::icon_assets!(
     ExtraIcons,
     [
+        Archive,
+        ArchiveRestore,
+        ArrowDownWideNarrow,
+        ArrowLeft,
         ArrowRight,
+        ArrowUp,
+        ArrowUpDown,
+        ArrowUpNarrowWide,
+        ArrowUpRight,
+        Ban,
+        Bell,
         Book,
         Bot,
         Brain,
+        CalendarClock,
         Check,
-        Dot,
-        FileText,
-        Image,
-        Pencil,
-        Search,
-        Settings,
-        Trash,
-        Wrench,
+        CheckCheck,
         ChevronDown,
+        ChevronLeft,
+        ChevronRight,
+        Circle,
+        CircleAlert,
+        CircleCheck,
+        CircleDot,
+        CircleQuestionMark,
+        CircleX,
         CodeXml,
+        Coins,
         Copy,
         CornerDownLeft,
+        CreditCard,
+        Download,
+        Ellipsis,
+        ExternalLink,
+        Eye,
+        FileBraces,
+        FileText,
+        Folder,
         FolderClosed,
+        FolderKanban,
+        FolderOpen,
         GitCompareArrows,
         Globe,
+        Image,
+        ImageOff,
+        KeyRound,
+        Lightbulb,
+        ListFilter,
         LogOut,
+        Maximize,
+        Maximize2,
+        Megaphone,
         MessageSquare,
         Mic,
+        Minus,
+        Monitor,
+        MonitorOff,
+        Moon,
+        Palette,
         PanelLeft,
+        Paperclip,
+        Pencil,
         Pin,
         Plus,
+        Printer,
+        RefreshCcw,
+        RotateCcw,
+        Save,
+        ScrollText,
+        Search,
+        Send,
+        Settings,
+        Shield,
+        ShieldCheck,
+        Sparkle,
+        Sparkles,
         Square,
-        X
+        Sun,
+        Table,
+        Terminal,
+        TextAlignStart,
+        Trash,
+        TrendingDown,
+        TrendingUp,
+        TriangleAlert,
+        Upload,
+        User,
+        Users,
+        VideoOff,
+        Volume2,
+        X,
+        Zap,
     ]
 );
 
@@ -61,12 +138,54 @@ gpui_kit::assets::icon_assets!(
 pub const LOGO_PATH: &str = "brand/deni-ai.svg";
 const LOGO_SVG: &[u8] = include_bytes!("../assets/icons/deni-ai.svg");
 
+macro_rules! embedded {
+    ($prefix:literal, $directory:literal, [$($name:literal),* $(,)?]) => {
+        &[$((concat!($prefix, "/", $name), include_bytes!(concat!("../assets/", $directory, "/", $name)))),*]
+    };
+}
+
+/// The marks of the model makers.
+const BRANDS: &[(&str, &[u8])] = embedded!(
+    "brands",
+    "icons/brands",
+    [
+        "openai.svg",
+        "anthropic.svg",
+        "google.svg",
+        "xai.svg",
+        "deepseek.svg"
+    ]
+);
+
+/// Run's teammates.
+const CHARACTERS: &[(&str, &[u8])] = embedded!(
+    "characters",
+    "characters",
+    [
+        "navi.svg",
+        "loupe.svg",
+        "gear.svg",
+        "quill.svg",
+        "spark.svg",
+        "tally.svg",
+        "sprout.svg",
+        "luna.svg"
+    ]
+);
+
 struct AppAssets;
 
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         if path == LOGO_PATH {
             return Ok(Some(Cow::Borrowed(LOGO_SVG)));
+        }
+        if let Some((_, bytes)) = BRANDS
+            .iter()
+            .chain(CHARACTERS)
+            .find(|(name, _)| *name == path)
+        {
+            return Ok(Some(Cow::Borrowed(bytes)));
         }
         if let Some(bytes) = ExtraIcons.load(path)? {
             return Ok(Some(bytes));

@@ -2,6 +2,9 @@
 //! numbered results the answer cites as `[cite:N]`) and `browse` (opening a
 //! page). Built from stored `tool-*` parts and from streamed `tool-*` chunks.
 
+use std::collections::HashSet;
+
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::stream::Source;
@@ -69,7 +72,7 @@ impl ToolCall {
                     call.set_output(output);
                 }
             }
-            Some("output-error") => call.state = ToolState::Failed,
+            Some("output-error" | "output-denied") => call.state = ToolState::Failed,
             _ => {}
         }
         Some(call)
@@ -115,6 +118,7 @@ impl ToolCall {
                             .map(str::trim)
                             .filter(|title| !title.is_empty())
                             .map(str::to_string),
+                        description: None,
                     }];
                 }
             }
@@ -146,20 +150,111 @@ fn source_from_result(result: &Value) -> Option<Source> {
             .get("title")
             .and_then(Value::as_str)
             .map(str::to_string),
+        description: result
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::to_string),
     })
 }
 
-/// Adds the results of finished searches to `sources`, skipping URLs already there.
-pub fn collect_sources(tools: &[ToolCall], sources: &mut Vec<Source>) {
-    for call in tools {
-        if call.kind != ToolKind::Search {
-            continue;
-        }
-        for result in &call.results {
-            if !sources.iter().any(|source| source.url == result.url) {
-                sources.push(result.clone());
-            }
-        }
+/// The questionnaire tool's input: a form the model asks the user to fill in.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Questionnaire {
+    pub title: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    pub questions: Vec<Question>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Question {
+    pub name: String,
+    pub prompt: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default)]
+    pub multiple: bool,
+    #[serde(default)]
+    pub choices: Vec<Choice>,
+    #[serde(default)]
+    pub input: Option<FreeformInput>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Choice {
+    pub value: String,
+    pub label: String,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct FreeformInput {
+    pub label: String,
+    #[serde(default)]
+    pub placeholder: Option<String>,
+}
+
+impl Questionnaire {
+    /// `None` unless the input is a complete, valid form.
+    pub fn parse(input: &Value) -> Option<Self> {
+        let form: Self = serde_json::from_value(parse_json_string(input)).ok()?;
+        let filled = |text: &str| !text.trim().is_empty();
+        let mut names = HashSet::new();
+        let valid = filled(&form.title)
+            && (1..=8).contains(&form.questions.len())
+            && form.questions.iter().all(|question| {
+                filled(&question.name)
+                    && filled(&question.prompt)
+                    && question.choices.len() <= 8
+                    && names.insert(question.name.clone())
+            });
+        valid.then_some(form)
+    }
+}
+
+/// A `tool-questionnaire` part.
+#[derive(Clone, Debug, PartialEq)]
+pub struct QuestionnaireCall {
+    pub id: String,
+    pub state: QuestionnaireState,
+    pub questionnaire: Option<Questionnaire>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum QuestionnaireState {
+    /// The model is still writing the form.
+    Preparing,
+    Waiting,
+    /// The submitted answers (`QuestionnaireToolOutput`).
+    Answered(Value),
+    Failed,
+}
+
+impl QuestionnaireCall {
+    pub fn from_part(part: &Value) -> Option<Self> {
+        let state = match part.get("state")?.as_str()? {
+            "input-streaming" => QuestionnaireState::Preparing,
+            "input-available" => QuestionnaireState::Waiting,
+            "output-available" => QuestionnaireState::Answered(parse_json_string(
+                part.get("output").unwrap_or(&Value::Null),
+            )),
+            _ => QuestionnaireState::Failed,
+        };
+        Some(Self {
+            id: part.get("toolCallId")?.as_str()?.to_string(),
+            state,
+            questionnaire: part.get("input").and_then(Questionnaire::parse),
+        })
+    }
+
+    pub fn is_open(&self) -> bool {
+        matches!(
+            self.state,
+            QuestionnaireState::Preparing | QuestionnaireState::Waiting
+        )
     }
 }
 
@@ -197,5 +292,18 @@ mod tests {
             ToolCall::from_part(&json!({"type": "tool-search", "state": "output-error"})).unwrap();
         assert_eq!(failed.state, ToolState::Failed);
         assert!(ToolCall::from_part(&json!({"type": "text"})).is_none());
+    }
+
+    #[test]
+    fn questionnaires_must_be_complete() {
+        let part = |input: Value, state: &str| json!({"type": "tool-questionnaire", "toolCallId": "q", "state": state, "input": input});
+        let form = json!({"title": "Trip", "questions": [{"name": "when", "prompt": "When?", "choices": [{"value": "may", "label": "May"}]}]});
+        let call = QuestionnaireCall::from_part(&part(form, "input-available")).unwrap();
+        assert!(call.is_open());
+        assert_eq!(call.questionnaire.unwrap().questions[0].choices.len(), 1);
+        let partial =
+            QuestionnaireCall::from_part(&part(json!({"title": "Trip"}), "input-streaming"))
+                .unwrap();
+        assert_eq!(partial.questionnaire, None);
     }
 }

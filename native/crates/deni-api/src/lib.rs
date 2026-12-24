@@ -12,11 +12,13 @@
 
 mod client;
 pub mod parts;
+pub mod run;
 pub mod stream;
 pub mod tools;
 pub mod types;
 
-pub use client::{ApiClient, ApiError, ClientIdentity, TokenSource};
+pub use client::{ApiClient, ApiError, ChunkStream, ClientIdentity, TokenSource, encode};
+pub use reqwest::Method;
 
 /// reqwest is built without its bundled crypto provider (aws-lc, whose C
 /// build takes about a minute and a half); rustls' ring provider is installed

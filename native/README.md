@@ -24,6 +24,27 @@ rename and delete, a settings dialog (Ctrl+,), tray, global shortcut, launch
 at login, single instance, reply notifications and auto-update. See chapter 11
 of the design doc for what has been checked.
 
+## What works (stage 3: the web app's screens)
+
+The app follows `apps/web` of `deni-ai-new` screen by screen: the sidebar with
+folders and the chat / Run switch, home with its project select, the model
+picker, the whole composer (modes, voice input), messages (tables, highlighted
+code, the interactive `ui` blocks, forms, citations, read aloud, retry,
+export), Compare, projects, the Appearance (six colour themes), Personalize
+and Projects settings, and Run (teammates, groups, their computer, skills,
+routines, notifications). English and Japanese.
+
+Deni Run is being retired: read-only since 2026-12-14, closed on 2026-12-31.
+While the server says `features.runReadOnly` (`RUN_READ_ONLY=true` in the web
+app), Run's message box takes nothing, its pages carry the notice of the end,
+and the server refuses other changes with 403 `run_read_only`. Without
+`features.run` (`RUN_ENABLED=false`) Run is not in the app at all.
+
+These open the browser: account, security, API keys, billing, team, import and
+ads settings, Run's connected apps and Discord link, and the preview of HTML
+answers. Mermaid, KaTeX and React previews are not drawn. Deni One is not in
+the app.
+
 ## Development
 
 Requires Rust 1.90+ and the v8 web app (`deni-ai-new`). Against a local server:
@@ -50,11 +71,13 @@ Requires Rust 1.90+ and the v8 web app (`deni-ai-new`). Against a local server:
 | `DENI_AI_PROFILE=<name>` | Keep tokens in a separate keychain entry (a second test account) |
 | `DENI_AI_CHANNEL=canary` | Build time: the canary flavor (own settings folder, single-instance pipe, login item) |
 | `DENI_AI_THEME=light\|dark` | Override the theme setting and the OS appearance |
+| `DENI_AI_LANGUAGE=en\|ja` | Override the language setting and the OS language |
 | `DENI_AI_DEV_OPEN_LATEST=1` | Debug builds: open the newest chat at startup |
 | `DENI_AI_DEV_AUTOSEND=<text>` | Debug builds: send one message at startup |
-| `DENI_AI_DEV_SHOW=model\|effort\|search\|settings` | Debug builds: open a menu or dialog at startup |
+| `DENI_AI_DEV_SHOW=<screen>` | Debug builds: start at `model`, `search`, `account`, `compare`, `appearance`, `personalize`, `projects`, `desktop`, `chat:<id>`, `project:<id>` or `run:<page>` |
 | `DENI_AI_DEV_EXPAND=1` | Debug builds: open thoughts and sources of loaded messages |
-| `DENI_AI_DEV_BACKGROUND=1` | Debug builds: open the window without activating it |
+| `DENI_AI_DEV_SLOW_MOTION=<n>` | Debug builds: menus, disclosures and the sidebar move `n` times slower (`src/motion.rs`) |
+| `DENI_AI_DEV_BACKGROUND=1` | Debug builds: open the window without activating it, and mute read aloud |
 
 To run a test build next to an installed or running app without the
 single-instance handoff, build the canary flavor into its own target folder:
@@ -79,7 +102,16 @@ of aws-lc, whose C build alone took 1.5 minutes; `.cargo/config.toml` links
 with rustc's bundled `rust-lld` on Windows; and dependencies keep only line
 tables in debug builds. The remaining critical path is gpui's `windows` crate.
 
-Fonts in `crates/app/assets/fonts` are the official static TTFs with grid
-fitting turned off in `gasp` (`node crates/app/tools/patch-gasp.mjs` after
-replacing them); `crates/app/tools/gen-theme.mjs` regenerates the gpui-kit
-theme from the web's OKLCH tokens.
+Files made from the web app; run these in `crates/app` after it changes, with
+the path of `deni-ai-new` when it is not next to this repository, and
+`cargo fmt` afterwards:
+
+- `node tools/gen-theme.mjs`: the colour, radius and shadow tokens of every
+  theme (`src/tokens.rs`).
+- `node tools/gen-i18n.mjs`: the Japanese texts (`src/i18n/messages.rs`) of the
+  strings the app uses. Strings only the app has are in
+  `tools/desktop-messages.json`.
+- `node tools/gen-brand-icons.mjs`: the logos of the model makers.
+- `node tools/patch-fonts.mjs`: after replacing `assets/fonts`, turns off grid
+  fitting and builds the web's letter spacing into the official static TTFs
+  (GPUI has no letter spacing of its own).

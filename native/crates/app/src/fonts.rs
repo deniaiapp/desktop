@@ -1,13 +1,19 @@
 //! Bundled fonts, the same families as the web app (`globals.css`): Inter for
 //! UI and chat text, Inter Display for large headings (the web's Inter
 //! Variable switches to it through the optical-size axis), JetBrains Mono for
-//! code. Static weights only: the four the UI uses, plus italic for Markdown.
+//! code. Static weights only: those the UI uses, plus italic for Markdown.
 //! Licenses: `assets/fonts/*-LICENSE.txt` / `*-OFL.txt` (SIL OFL 1.1).
 //!
-//! The TTFs are the official static builds with one change: their `gasp`
-//! table no longer asks for grid fitting (`tools/patch-gasp.mjs`). Hinted, they
-//! render with caps snapped a pixel taller than the web's unhinted Inter
-//! Variable, which makes text look tall and narrow.
+//! The TTFs are the official static builds with changes by
+//! `tools/patch-fonts.mjs`:
+//!
+//! - `gasp` no longer asks for grid fitting. Hinted, they render with caps
+//!   snapped a pixel taller than the web's unhinted Inter Variable, which makes
+//!   text look tall and narrow.
+//! - Their glyphs sit 0.025em closer (`tracking-tight`, which `globals.css`
+//!   gives all text; GPUI has no letter spacing).
+//! - Inter Medium answers to 400: the web's text is medium, while its Japanese
+//!   stays regular.
 //!
 //! Japanese has no glyphs in these fonts, so the fallback is named explicitly
 //! in the web's order (Hiragino Sans, Noto Sans JP, Yu Gothic UI). Windows 11
@@ -18,12 +24,12 @@ use std::borrow::Cow;
 
 use gpui_kit::{App, Font, FontFallbacks, TextRenderingMode, font};
 
-/// Family name of the bundled Inter Display face (the theme names Inter and
-/// JetBrains Mono in `assets/aizome.json`).
+pub const SANS: &str = "Inter";
+pub const MONO: &str = "JetBrains Mono";
+/// Family name of the bundled Inter Display face.
 pub const DISPLAY: &str = "Inter Display";
 
 const FILES: &[&[u8]] = &[
-    include_bytes!("../assets/fonts/Inter-Regular.ttf"),
     include_bytes!("../assets/fonts/Inter-Italic.ttf"),
     include_bytes!("../assets/fonts/Inter-Medium.ttf"),
     include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
@@ -41,8 +47,6 @@ const FILES: &[&[u8]] = &[
 ///   digits, and that is what users see.
 /// - Grayscale antialiasing, like the web (`-webkit-font-smoothing:
 ///   antialiased`), instead of ClearType's colored fringes.
-/// - Letter spacing (`-0.006em` body, `-0.035em` headings) has no GPUI
-///   equivalent; the body value is under 0.1px at 14px.
 pub fn register(cx: &mut App) {
     cx.set_text_rendering_mode(TextRenderingMode::Grayscale);
     let fonts = FILES.iter().map(|bytes| Cow::Borrowed(*bytes)).collect();

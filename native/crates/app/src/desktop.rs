@@ -9,18 +9,23 @@ use std::time::Duration;
 use desktop_shell::Flavor;
 use desktop_shell::autostart::Autostart;
 use desktop_shell::hotkey::GlobalShortcut;
-use desktop_shell::settings::{DesktopSettings, SettingsStore, ThemePreference, WindowState};
+use desktop_shell::settings::{
+    DesktopSettings, SettingsStore, ThemePreference, ThemePreset, WindowState,
+};
 use desktop_shell::single_instance::{self, Instance, SingleInstanceError};
 use desktop_shell::tray::{Tray, TrayEvent};
 use desktop_shell::updater::{self, UpdateInfo};
-use gpui_kit::component::{Theme, ThemeMode};
+use gpui_kit::component::ThemeMode;
 use gpui_kit::*;
 
+use crate::i18n::{tr, trf};
 use crate::runtime::io;
 use crate::shell::NewChat;
 
 /// Check for updates this often (and once shortly after launch).
 const UPDATE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+/// Checklists whose ticks are remembered.
+const MAX_CHECKLISTS: usize = 200;
 const FIRST_UPDATE_CHECK: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Debug)]
@@ -96,6 +101,7 @@ pub fn init(instance: Option<Instance>, cx: &mut App) {
     {
         shortcut_error = Some(error.to_string());
     }
+    crate::i18n::set_language(settings.language);
     cx.set_global(Desktop {
         flavor,
         store,
@@ -138,6 +144,19 @@ pub fn theme_mode(cx: &App) -> Option<ThemeMode> {
         ThemePreference::Light => Some(ThemeMode::Light),
         ThemePreference::Dark => Some(ThemeMode::Dark),
     }
+}
+
+pub fn theme_preset(cx: &App) -> ThemePreset {
+    cx.try_global::<Desktop>()
+        .map(|desktop| desktop.settings.theme_preset)
+        .unwrap_or_default()
+}
+
+/// The settings, or the defaults before [`init`] ran.
+pub fn settings(cx: &App) -> DesktopSettings {
+    cx.try_global::<Desktop>()
+        .map(|desktop| desktop.settings.clone())
+        .unwrap_or_default()
 }
 
 /// The saved window bounds, if any.
@@ -281,6 +300,32 @@ fn poll(cx: &mut App) {
     }
 }
 
+/// The saved ticks of an answer's checklist.
+pub fn checklist(key: &str, cx: &App) -> Option<Vec<bool>> {
+    let store = cx.try_global::<Desktop>()?.store.as_ref()?;
+    let mut lists = store.load_checklists();
+    let at = lists.iter().position(|(known, _)| known == key)?;
+    Some(lists.swap_remove(at).1)
+}
+
+/// Keeps the ticks of a checklist on this computer, as the web keeps them in
+/// the browser.
+pub fn save_checklist(key: &str, checked: &[bool], cx: &App) {
+    let Some(store) = cx
+        .try_global::<Desktop>()
+        .and_then(|desktop| desktop.store.as_ref())
+    else {
+        return;
+    };
+    let mut lists = store.load_checklists();
+    lists.retain(|(known, _)| known != key);
+    lists.push((key.into(), checked.into()));
+    // The oldest go first.
+    let extra = lists.len().saturating_sub(MAX_CHECKLISTS);
+    lists.drain(..extra);
+    let _ = store.save_checklists(&lists);
+}
+
 /// Changes settings, saves them, and applies the side effects (launch at
 /// login, shortcut, tray check, theme).
 pub fn update_settings(cx: &mut App, edit: impl FnOnce(&mut DesktopSettings)) {
@@ -313,10 +358,11 @@ pub fn update_settings(cx: &mut App, edit: impl FnOnce(&mut DesktopSettings)) {
     if let Some(store) = &desktop.store {
         let _ = store.save_settings(&desktop.settings);
     }
-    let theme_changed = before.theme != after.theme;
-    if theme_changed {
-        let mode = theme_mode(cx).unwrap_or_else(|| cx.window_appearance().into());
-        Theme::change(mode, None, cx);
+    if before.language != after.language {
+        crate::i18n::set_language(after.language);
+    }
+    if before.theme != after.theme || before.theme_preset != after.theme_preset {
+        crate::theme::apply(after.theme_preset, None, cx);
     }
     cx.refresh_windows();
 }
@@ -343,7 +389,7 @@ pub fn notify_reply(title: &str, cx: &mut App) {
         let _ = desktop_shell::notify::notify(
             flavor,
             "Deni AI",
-            &format!("「{title}」に返信が届きました"),
+            &trf("A reply arrived in \"{title}\"", &[("title", title)]),
         );
     }
 }
@@ -377,7 +423,7 @@ pub fn check_for_updates(manual: bool, cx: &mut App) {
                 Some(Ok(Some(info))) if info.version.major >= 1 => UpdateStatus::Available(info),
                 Some(Ok(_)) => UpdateStatus::UpToDate,
                 Some(Err(error)) => UpdateStatus::Failed(error.to_string()),
-                None => UpdateStatus::Failed("中断されました".into()),
+                None => UpdateStatus::Failed(tr("Interrupted").into()),
             };
             if manual || matches!(status, UpdateStatus::Available(_)) {
                 set_update(status, cx);
@@ -410,7 +456,7 @@ pub fn install_update(cx: &mut App) {
         cx.update(|cx| match result {
             Some(Ok(())) => cx.quit(),
             Some(Err(error)) => set_update(UpdateStatus::Failed(error), cx),
-            None => set_update(UpdateStatus::Failed("中断されました".into()), cx),
+            None => set_update(UpdateStatus::Failed(tr("Interrupted").into()), cx),
         });
     })
     .detach();

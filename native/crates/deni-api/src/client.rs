@@ -8,10 +8,13 @@ use reqwest::{Method, RequestBuilder, Response, StatusCode};
 use serde::de::DeserializeOwned;
 use url::Url;
 
+use crate::run::SavedAttachment;
 use crate::stream::{Chunk, SseDecoder, decode_chunk};
 use crate::types::{
-    Bootstrap, ChatDetail, ChatList, ChatStatus, ErrorBody, MessageWindow, ModelsResponse,
-    SendMessage, UploadedFile,
+    Bootstrap, ChatDetail, ChatList, ChatStatus, ComparisonDetail, ComparisonList, CreatedId,
+    DeletedChats, ErrorBody, Memory, MemoryProfile, MessageWindow, ModelHealthResponse,
+    ModelsResponse, Project, ProjectChats, ProjectList, SaveComparison, SendMessage, Transcript,
+    UploadedFile,
 };
 
 /// Supplies the bearer token. `refresh` is called once when a request comes
@@ -53,6 +56,8 @@ pub enum ApiError {
         status: u16,
         code: String,
         message: String,
+        /// What it is about: a field of the request, or the limit reached.
+        subject: Option<String>,
     },
     #[error("network error: {0}")]
     Network(String),
@@ -67,6 +72,14 @@ impl ApiError {
             _ => None,
         }
     }
+
+    /// The server's sentence for people, when it sent one.
+    pub fn message(&self) -> Option<&str> {
+        match self {
+            Self::Server { message, .. } if !message.is_empty() => Some(message),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -75,10 +88,17 @@ pub struct ApiClient {
     base: Url,
     identity: ClientIdentity,
     tokens: Arc<dyn TokenSource>,
+    /// The `Accept-Language` header, read on every request.
+    language: fn() -> &'static str,
 }
 
 impl ApiClient {
-    pub fn new(base: Url, identity: ClientIdentity, tokens: Arc<dyn TokenSource>) -> Self {
+    pub fn new(
+        base: Url,
+        identity: ClientIdentity,
+        tokens: Arc<dyn TokenSource>,
+        language: fn() -> &'static str,
+    ) -> Self {
         crate::install_crypto_provider();
         let http = reqwest::Client::builder()
             .user_agent(identity.header())
@@ -89,6 +109,7 @@ impl ApiClient {
             base,
             identity,
             tokens,
+            language,
         }
     }
 
@@ -116,6 +137,7 @@ impl ApiClient {
             let response = build(&self.http)
                 .bearer_auth(&token)
                 .header("x-deni-client", self.identity.header())
+                .header("accept-language", (self.language)())
                 .send()
                 .await
                 .map_err(|error| ApiError::Network(error.to_string()))?;
@@ -135,11 +157,12 @@ impl ApiClient {
 
     async fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, ApiError> {
         let url = self.url(path);
-        let response = self.send(|http| http.get(url.clone())).await?;
-        response
-            .json()
-            .await
-            .map_err(|error| ApiError::Decode(error.to_string()))
+        decode(self.send(|http| http.get(url.clone())).await?).await
+    }
+
+    async fn delete_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, ApiError> {
+        let url = self.url(path);
+        decode(self.send(|http| http.delete(url.clone())).await?).await
     }
 
     async fn send_json<T: DeserializeOwned>(
@@ -152,10 +175,7 @@ impl ApiClient {
         let response = self
             .send(|http| http.request(method.clone(), url.clone()).json(body))
             .await?;
-        response
-            .json()
-            .await
-            .map_err(|error| ApiError::Decode(error.to_string()))
+        decode(response).await
     }
 
     pub async fn bootstrap(&self) -> Result<Bootstrap, ApiError> {
@@ -178,13 +198,213 @@ impl ApiClient {
     }
 
     /// Creates the chat row (idempotent for a known id).
-    pub async fn create_chat(&self, id: &str) -> Result<ChatDetail, ApiError> {
+    pub async fn create_chat(
+        &self,
+        id: &str,
+        project: Option<&str>,
+    ) -> Result<ChatDetail, ApiError> {
         self.send_json(
             Method::POST,
             "/api/client/v1/chats",
-            &serde_json::json!({ "id": id }),
+            &serde_json::json!({ "id": id, "projectId": project }),
         )
         .await
+    }
+
+    pub async fn delete_all_chats(&self) -> Result<DeletedChats, ApiError> {
+        self.delete_json("/api/client/v1/chats").await
+    }
+
+    /// Every message of a chat, for exports.
+    pub async fn transcript(&self, id: &str) -> Result<Transcript, ApiError> {
+        self.get_json(&format!("/api/client/v1/chats/{}/transcript", encode(id)))
+            .await
+    }
+
+    /// The public health check of the models; needs no sign-in.
+    pub async fn model_health(&self) -> Result<ModelHealthResponse, ApiError> {
+        self.get_json("/api/status/models").await
+    }
+
+    /// The bytes behind an attachment URL of this site.
+    pub async fn attachment(&self, url: &str) -> Result<Vec<u8>, ApiError> {
+        let url = self.url(url);
+        if url.origin() != self.base.origin() {
+            return Err(ApiError::Decode("not an attachment of this site".into()));
+        }
+        read_bytes(self.send(|http| http.get(url.clone())).await?).await
+    }
+
+    // ---- Projects ---------------------------------------------------------------
+
+    pub async fn projects(&self) -> Result<ProjectList, ApiError> {
+        self.get_json("/api/client/v1/projects").await
+    }
+
+    pub async fn create_project(&self, body: &serde_json::Value) -> Result<Project, ApiError> {
+        self.send_json(Method::POST, "/api/client/v1/projects", body)
+            .await
+    }
+
+    pub async fn update_project(
+        &self,
+        id: &str,
+        patch: &serde_json::Value,
+    ) -> Result<Project, ApiError> {
+        self.send_json(
+            Method::PATCH,
+            &format!("/api/client/v1/projects/{}", encode(id)),
+            patch,
+        )
+        .await
+    }
+
+    pub async fn delete_project(&self, id: &str) -> Result<(), ApiError> {
+        let url = self.url(&format!("/api/client/v1/projects/{}", encode(id)));
+        self.send(|http| http.delete(url.clone())).await?;
+        Ok(())
+    }
+
+    pub async fn project_chats(&self, id: &str) -> Result<ProjectChats, ApiError> {
+        self.get_json(&format!("/api/client/v1/projects/{}/chats", encode(id)))
+            .await
+    }
+
+    // ---- Personalization --------------------------------------------------------
+
+    pub async fn memory(&self) -> Result<Memory, ApiError> {
+        self.get_json("/api/client/v1/memory").await
+    }
+
+    pub async fn save_memory_profile(&self, profile: &MemoryProfile) -> Result<Memory, ApiError> {
+        self.send_json(
+            Method::PUT,
+            "/api/client/v1/memory/profile",
+            &to_json(profile)?,
+        )
+        .await
+    }
+
+    pub async fn add_memory(&self, content: &str) -> Result<Memory, ApiError> {
+        self.send_json(
+            Method::POST,
+            "/api/client/v1/memory/items",
+            &serde_json::json!({ "content": content }),
+        )
+        .await
+    }
+
+    pub async fn delete_memory(&self, id: &str) -> Result<Memory, ApiError> {
+        self.delete_json(&format!("/api/client/v1/memory/items/{}", encode(id)))
+            .await
+    }
+
+    pub async fn clear_memory(&self) -> Result<Memory, ApiError> {
+        self.delete_json("/api/client/v1/memory/items").await
+    }
+
+    // ---- Model comparisons --------------------------------------------------------
+
+    pub async fn comparisons(&self) -> Result<ComparisonList, ApiError> {
+        self.get_json("/api/client/v1/comparisons").await
+    }
+
+    pub async fn comparison(&self, id: &str) -> Result<ComparisonDetail, ApiError> {
+        self.get_json(&format!("/api/client/v1/comparisons/{}", encode(id)))
+            .await
+    }
+
+    /// Saves a comparison, over the one with `id` if given.
+    pub async fn save_comparison(
+        &self,
+        id: Option<&str>,
+        body: &SaveComparison,
+    ) -> Result<CreatedId, ApiError> {
+        let body = to_json(body)?;
+        match id {
+            Some(id) => {
+                let path = format!("/api/client/v1/comparisons/{}", encode(id));
+                self.send_json(Method::PUT, &path, &body).await
+            }
+            None => {
+                self.send_json(Method::POST, "/api/client/v1/comparisons", &body)
+                    .await
+            }
+        }
+    }
+
+    pub async fn delete_comparison(&self, id: &str) -> Result<(), ApiError> {
+        let url = self.url(&format!("/api/client/v1/comparisons/{}", encode(id)));
+        self.send(|http| http.delete(url.clone())).await?;
+        Ok(())
+    }
+
+    /// Turns one side of a comparison into an ordinary chat; returns its id.
+    pub async fn continue_comparison(
+        &self,
+        messages: &[crate::types::ChatMessage],
+    ) -> Result<CreatedId, ApiError> {
+        self.send_json(
+            Method::POST,
+            "/api/client/v1/comparisons/continue",
+            &serde_json::json!({ "messages": messages }),
+        )
+        .await
+    }
+
+    // ---- Run ------------------------------------------------------------------------
+
+    pub async fn run_get<T: DeserializeOwned>(&self, path: &str) -> Result<T, ApiError> {
+        self.get_json(&run_path(path)).await
+    }
+
+    pub async fn run_send<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &str,
+        body: &serde_json::Value,
+    ) -> Result<T, ApiError> {
+        self.send_json(method, &run_path(path), body).await
+    }
+
+    pub async fn run_delete(&self, path: &str) -> Result<(), ApiError> {
+        let url = self.url(&run_path(path));
+        self.send(|http| http.delete(url.clone())).await?;
+        Ok(())
+    }
+
+    pub async fn run_bytes(&self, path: &str) -> Result<Vec<u8>, ApiError> {
+        self.attachment(&run_path(path)).await
+    }
+
+    /// Posts `body` and reads a file back (a zip of the workspace).
+    pub async fn run_post_bytes(
+        &self,
+        path: &str,
+        body: &serde_json::Value,
+    ) -> Result<Vec<u8>, ApiError> {
+        let url = self.url(&run_path(path));
+        read_bytes(self.send(|http| http.post(url.clone()).json(body)).await?).await
+    }
+
+    /// Saves a file to the teammates' workspace.
+    pub async fn run_upload(
+        &self,
+        filename: &str,
+        media_type: &str,
+        bytes: Vec<u8>,
+    ) -> Result<SavedAttachment, ApiError> {
+        self.upload(&run_path("attachments"), filename, media_type, bytes)
+            .await
+    }
+
+    /// Posts a message to a teammate or group and reads the answer as chunks.
+    pub async fn run_stream(
+        &self,
+        path: &str,
+        body: &serde_json::Value,
+    ) -> Result<ChunkStream, ApiError> {
+        self.stream(&run_path(path), body).await
     }
 
     pub async fn chat(&self, id: &str) -> Result<ChatDetail, ApiError> {
@@ -246,7 +466,18 @@ impl ApiClient {
         media_type: &str,
         bytes: Vec<u8>,
     ) -> Result<UploadedFile, ApiError> {
-        let url = self.url("/api/upload-attachment");
+        self.upload("/api/upload-attachment", filename, media_type, bytes)
+            .await
+    }
+
+    async fn upload<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        filename: &str,
+        media_type: &str,
+        bytes: Vec<u8>,
+    ) -> Result<T, ApiError> {
+        let url = self.url(path);
         let response = self
             .send(|http| {
                 let part = reqwest::multipart::Part::bytes(bytes.clone())
@@ -260,22 +491,21 @@ impl ApiClient {
                     .multipart(reqwest::multipart::Form::new().part("file", part))
             })
             .await?;
-        response
-            .json()
-            .await
-            .map_err(|error| ApiError::Decode(error.to_string()))
+        decode(response).await
     }
 
     /// Sends a message and returns the answer as a stream of chunks.
     pub async fn send_message(&self, body: &SendMessage) -> Result<ChunkStream, ApiError> {
-        let url = self.url("/api/chat");
-        let body =
-            serde_json::to_value(body).map_err(|error| ApiError::Decode(error.to_string()))?;
+        self.stream("/api/chat", &to_json(body)?).await
+    }
+
+    async fn stream(&self, path: &str, body: &serde_json::Value) -> Result<ChunkStream, ApiError> {
+        let url = self.url(path);
         let response = self
             .send(|http| {
                 http.post(url.clone())
                     .header("accept", "text/event-stream")
-                    .json(&body)
+                    .json(body)
             })
             .await?;
         Ok(ChunkStream {
@@ -333,7 +563,30 @@ impl ChunkStream {
     }
 }
 
-fn encode(segment: &str) -> String {
+fn run_path(path: &str) -> String {
+    format!("/api/client/v1/run/{path}")
+}
+
+fn to_json<T: serde::Serialize>(value: &T) -> Result<serde_json::Value, ApiError> {
+    serde_json::to_value(value).map_err(|error| ApiError::Decode(error.to_string()))
+}
+
+async fn read_bytes(response: Response) -> Result<Vec<u8>, ApiError> {
+    response
+        .bytes()
+        .await
+        .map(|bytes| bytes.to_vec())
+        .map_err(|error| ApiError::Network(error.to_string()))
+}
+
+async fn decode<T: DeserializeOwned>(response: Response) -> Result<T, ApiError> {
+    response
+        .json()
+        .await
+        .map_err(|error| ApiError::Decode(error.to_string()))
+}
+
+pub fn encode(segment: &str) -> String {
     url::form_urlencoded::byte_serialize(segment.as_bytes()).collect()
 }
 
@@ -343,7 +596,12 @@ async fn check(response: Response) -> Result<Response, ApiError> {
     if status.is_success() {
         return Ok(response);
     }
-    let body: ErrorBody = response.json().await.unwrap_or_default();
+    let text = response.text().await.unwrap_or_default();
+    let body: ErrorBody = serde_json::from_str(&text).unwrap_or_else(|_| ErrorBody {
+        // Run answers some conflicts with a plain sentence.
+        message: Some(text).filter(|text| !text.contains('<') && text.chars().count() <= 300),
+        ..ErrorBody::default()
+    });
     Err(ApiError::Server {
         status: status.as_u16(),
         code: body
@@ -351,5 +609,6 @@ async fn check(response: Response) -> Result<Response, ApiError> {
             .or(body.error.clone())
             .unwrap_or_else(|| format!("http_{}", status.as_u16())),
         message: body.message.or(body.error).unwrap_or_default(),
+        subject: body.field.or(body.metric),
     })
 }

@@ -50,6 +50,7 @@ impl Services {
             config.base_url.clone(),
             ClientIdentity::current(env!("CARGO_PKG_VERSION")),
             Arc::new(SessionTokens(session.clone())),
+            crate::i18n::accept_language,
         );
         Self { session, api }
     }

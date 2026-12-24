@@ -1,18 +1,20 @@
 //! The root view: restores the session, shows the sign-in screen when there
-//! is none, loads the account, then hands over to the chat [`Shell`].
+//! is none, loads the account, then hands over to the [`Shell`].
 
 use deni_api::ApiError;
-use deni_api::types::{Bootstrap, ChatList, ModelsResponse};
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{Icon, StyledExt as _, TitleBar, h_flex, v_flex};
+use gpui_kit::component::{StyledExt as _, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::aizome::{Palette, radius};
 use crate::config::Config;
+use crate::i18n::{tr, trf};
+use crate::palette::Palette;
 use crate::runtime::io;
 use crate::services::Services;
-use crate::shell::{Shell, ShellEvent};
+use crate::shell::Shell;
+use crate::store::{Loaded, Store, StoreEvent};
+use crate::ui::{self, Kind, Scale, Type as _};
 
 enum State {
     Starting,
@@ -31,13 +33,9 @@ pub struct DeniApp {
     state: State,
     task: Option<Task<()>>,
     bounds_task: Option<Task<()>>,
+    /// The signed-in account's events; replaced with each sign-in.
+    account: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
-}
-
-pub struct Loaded {
-    pub bootstrap: Bootstrap,
-    pub models: ModelsResponse,
-    pub chats: ChatList,
 }
 
 impl DeniApp {
@@ -60,12 +58,12 @@ impl DeniApp {
                 config,
                 window: window.window_handle(),
                 services: None,
-                state: State::Misconfigured(
-                    "DENI_AI_CLIENT_ID が設定されていません。README の「開発」を参照してください。"
-                        .into(),
-                ),
+                state: State::Misconfigured(tr(
+                    "DENI_AI_CLIENT_ID is not set. See the README on development.",
+                )),
                 task: None,
                 bounds_task: None,
+                account: None,
                 _subscriptions: subscriptions,
             };
         };
@@ -77,6 +75,7 @@ impl DeniApp {
             state: State::Starting,
             task: None,
             bounds_task: None,
+            account: None,
             _subscriptions: subscriptions,
         };
         app.restore(cx);
@@ -116,7 +115,10 @@ impl DeniApp {
                 Some(Ok(())) => this.load(cx),
                 Some(Err(error)) => {
                     this.state = State::SignedOut {
-                        notice: Some(format!("サインインできませんでした（{error}）").into()),
+                        notice: Some(trf(
+                            "Couldn't sign in ({error})",
+                            &[("error", &error.to_string())],
+                        )),
                     };
                     cx.notify();
                 }
@@ -168,16 +170,17 @@ impl DeniApp {
         match result {
             Some(Ok(loaded)) => this.show_shell(loaded, window, cx),
             Some(Err(ApiError::Unauthorized)) => {
-                this.sign_out(Some("もう一度サインインしてください。".into()), cx)
+                this.sign_out(Some(tr("Sign in again to continue.")), cx)
             }
             Some(Err(error)) if error.code() == Some("beta_access_required") => {
-                this.state = State::Failed(
-                        "Deni AI v8 はプライベートベータ中です。このアカウントはまだ招待されていません。".into(),
-                    );
+                this.state = State::Failed(tr(
+                    "Deni AI v8 is in private beta. This account has not been invited yet.",
+                ));
                 cx.notify();
             }
             Some(Err(error)) => {
-                this.state = State::Failed(format!("読み込めませんでした（{error}）").into());
+                eprintln!("[deni-ai] loading the account: {error}");
+                this.state = State::Failed(crate::errors::message(&error));
                 cx.notify();
             }
             None => {}
@@ -185,79 +188,112 @@ impl DeniApp {
     }
 
     fn show_shell(&mut self, loaded: Loaded, window: &mut Window, cx: &mut Context<Self>) {
-        let services = self.services();
-        let shell = cx.new(|cx| Shell::new(services, loaded, window, cx));
-        self._subscriptions
-            .push(cx.subscribe(&shell, |this, _, event, cx| match event {
-                ShellEvent::SignOut => this.sign_out(None, cx),
-                ShellEvent::OpenSettings => this.open_settings(cx),
-                ShellEvent::SessionExpired => this.sign_out(
-                    Some("セッションが切れました。もう一度サインインしてください。".into()),
-                    cx,
-                ),
-            }));
-        self.state = State::Ready(shell.clone());
-        cx.notify();
-        // Debug builds only: open a panel at startup for screenshots.
-        #[cfg(debug_assertions)]
-        match std::env::var("DENI_AI_DEV_SHOW").as_deref() {
-            Ok("settings") => self.open_settings(cx),
-            Ok(panel) => {
-                let panel = panel.to_string();
-                shell.update(cx, |shell, cx| shell.dev_show(&panel, window, cx));
+        let store = Store::install(self.services(), loaded, cx);
+        self.account = Some(cx.subscribe(&store, |this, _, event, cx| match event {
+            StoreEvent::SignOut => this.sign_out(None, cx),
+            // Several requests may notice at once.
+            StoreEvent::SessionExpired if matches!(this.state, State::Ready(_)) => {
+                this.sign_out(Some(tr("Your session has ended. Sign in again.")), cx)
             }
-            Err(_) => {}
-        }
-    }
-
-    fn open_settings(&mut self, cx: &mut Context<Self>) {
-        let State::Ready(shell) = &self.state else {
-            return;
-        };
-        let email: SharedString = shell.read(cx).account_email().into();
-        let settings_url = self
-            .config
-            .base_url
-            .join("/settings")
-            .map(|url| url.to_string())
-            .unwrap_or_default();
-        let weak = cx.entity().downgrade();
-        let handle = self.window;
-        cx.defer(move |cx| {
-            let account = crate::settings_view::AccountInfo {
-                email,
-                settings_url,
-                on_sign_out: std::rc::Rc::new(move |_, cx| {
-                    _ = weak.update(cx, |this, cx| this.sign_out(None, cx));
-                }),
-            };
-            _ = handle.update(cx, |_, window, cx| {
-                crate::settings_view::open(account, window, cx)
-            });
-        });
+            _ => {}
+        }));
+        self.state = State::Ready(cx.new(|cx| Shell::new(&store, window, cx)));
+        cx.notify();
     }
 
     fn render_gate(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let (title, body, action): (&str, Option<SharedString>, Option<(&str, bool)>) = match &self.state {
-            State::Starting | State::Loading => ("読み込んでいます…", None, None),
+        let (title, body, action) = match &self.state {
+            State::Starting | State::Loading => (tr("Loading…"), None, None),
             State::SignedOut { notice } => (
-                "Deni AI にサインイン",
+                tr("Sign in to Deni AI"),
                 Some(notice.clone().unwrap_or_else(|| {
-                    "ブラウザが開きます。Deni AI のアカウントで承認すると、このアプリに戻ります。".into()
+                    tr("Your browser opens. Approve with your Deni AI account to return here.")
                 })),
-                Some(("ブラウザでサインイン", true)),
+                Some(tr("Sign in with your browser")),
             ),
             State::SigningIn => (
-                "ブラウザで続けてください",
-                Some("承認が終わると自動で戻ります。ブラウザを閉じてしまった場合は、もう一度お試しください。".into()),
-                Some(("もう一度ブラウザを開く", true)),
+                tr("Continue in your browser"),
+                Some(tr(
+                    "This app continues by itself once you approve. If you closed the browser, open it again.",
+                )),
+                Some(tr("Open the browser again")),
             ),
-            State::Failed(message) => ("問題が発生しました", Some(message.clone()), Some(("再読み込み", false))),
-            State::Misconfigured(message) => ("設定が足りません", Some(message.clone()), None),
+            State::Failed(message) => (
+                tr("Something went wrong"),
+                Some(message.clone()),
+                Some(tr("Try again")),
+            ),
+            State::Misconfigured(message) => {
+                (tr("Setup is incomplete"), Some(message.clone()), None)
+            }
             State::Ready(_) => unreachable!("the shell renders itself"),
         };
         let signed_out = matches!(self.state, State::SignedOut { .. } | State::SigningIn);
+        let busy = matches!(self.state, State::Starting | State::Loading);
 
+        let card = ui::card(p)
+            .w(px(420.))
+            .p_8()
+            .gap_4()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        svg()
+                            .path(crate::LOGO_PATH)
+                            .size_6()
+                            .text_color(p.foreground),
+                    )
+                    .child(div().text_size(px(15.)).font_semibold().child("Deni AI")),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .text_20()
+                    .font_semibold()
+                    .when(busy, |this| this.child(ui::spinner(20.)))
+                    .child(title),
+            )
+            .children(body.map(|body| div().text_14().text_color(p.muted_foreground).child(body)))
+            .children(action.map(|label| {
+                ui::button(
+                    "gate-action",
+                    if signed_out {
+                        Kind::Primary
+                    } else {
+                        Kind::Outline
+                    },
+                    Scale::Normal,
+                    signed_out.then_some(Lucide::Globe),
+                    label,
+                    cx,
+                )
+                .w_full()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if signed_out {
+                        this.sign_in(cx);
+                    } else {
+                        this.load(cx);
+                    }
+                }))
+            }))
+            .when(matches!(self.state, State::Failed(_)), |this| {
+                this.child(
+                    ui::link(
+                        "gate-sign-out",
+                        tr("Sign in with another account"),
+                        cx.listener(|this, _, _, cx| this.sign_out(None, cx)),
+                    )
+                    .text_14()
+                    .text_color(p.muted_foreground),
+                )
+            })
+            .child(
+                div()
+                    .text_12()
+                    .text_color(p.muted_foreground)
+                    .child(self.config.base_url.origin().ascii_serialization()),
+            );
         v_flex()
             .size_full()
             .child(TitleBar::new().bg(p.sidebar).border_color(p.sidebar))
@@ -267,96 +303,7 @@ impl DeniApp {
                     .items_center()
                     .justify_center()
                     .p_8()
-                    .child(
-                        v_flex()
-                            .w(px(420.))
-                            .p_8()
-                            .gap_4()
-                            .rounded(radius::SHEET)
-                            .bg(p.background)
-                            .shadow(p.shadow_md())
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .child(
-                                        svg()
-                                            .path(crate::LOGO_PATH)
-                                            .size_6()
-                                            .text_color(p.foreground),
-                                    )
-                                    .child(
-                                        div().text_size(px(15.)).font_semibold().child("Deni AI"),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(22.))
-                                    .line_height(px(30.))
-                                    .font_semibold()
-                                    .child(title),
-                            )
-                            .children(body.map(|body| {
-                                div()
-                                    .text_sm()
-                                    .line_height(px(20.))
-                                    .text_color(p.muted_foreground)
-                                    .child(body)
-                            }))
-                            .children(action.map(|(label, primary)| {
-                                h_flex()
-                                    .id("gate-action")
-                                    .h_9()
-                                    .px_4()
-                                    .gap_2()
-                                    .justify_center()
-                                    .rounded(radius::BUTTON)
-                                    .text_sm()
-                                    .line_height(px(20.))
-                                    .font_medium()
-                                    .cursor_pointer()
-                                    .map(|this| {
-                                        if primary {
-                                            this.bg(p.primary).text_color(p.primary_foreground)
-                                        } else {
-                                            this.border_1().border_color(p.border)
-                                        }
-                                    })
-                                    .when(signed_out, |this| {
-                                        this.child(Icon::new(Lucide::Globe).size_4())
-                                    })
-                                    .child(label)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if signed_out {
-                                            this.sign_in(cx);
-                                        } else {
-                                            this.load(cx);
-                                        }
-                                    }))
-                            }))
-                            .when(matches!(self.state, State::Failed(_)), |this| {
-                                this.child(
-                                    div()
-                                        .id("gate-sign-out")
-                                        .text_sm()
-                                        .text_color(p.muted_foreground)
-                                        .cursor_pointer()
-                                        .child("別のアカウントでサインイン")
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| this.sign_out(None, cx)),
-                                        ),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .line_height(px(16.))
-                                    .text_color(p.muted_foreground)
-                                    .child(format!(
-                                        "接続先: {}",
-                                        self.config.base_url.origin().ascii_serialization()
-                                    )),
-                            ),
-                    ),
+                    .child(card),
             )
             .into_any_element()
     }
