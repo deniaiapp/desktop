@@ -296,15 +296,27 @@ JSON Schema を出力して Rust 側の型を `typify` で生成する（`flixa-
   macOS は `.app.tar.gz` を展開して置き換え、Linux は AppImage を置き換える）。
 - パッケージは `cargo-packager` で作る（MSI、NSIS、DMG、AppImage、deb、rpm）。
   コード署名の方針は `CODE_SIGNING_POLICY.md` のまま。
+- 最初に作るのは Windows x64 の NSIS だけ（2026-12-24、`native/packaging/`、
+  `release-native-canary.yml`）。残りの OS と MSI は 1.0 までに決める。Tauri 版の MSI で
+  入れた人の移行（UpgradeCode）は、stable を出す前に要る。
+- インストーラーは起動中のアプリを実行ファイル名で探して閉じる。canary と stable が互いを
+  閉じないよう、名前を分ける（`deni-ai-desktop-canary.exe` と、Tauri 版と同じ
+  `deni-ai-desktop.exe`）。
 
 ### 6.3 チャネルと接続先
 
 | チャネル | バンドル ID | 既定の接続先 |
 | --- | --- | --- |
-| canary | `app.deniai.desktop.canary` | `https://beta.deniai.app`（v8 ベータ中） |
-| stable | `app.deniai.desktop` | `https://deniai.app`（v8 公開後） |
+| canary | `app.deniai.desktop.canary` | `https://deniai.app` |
+| stable | `app.deniai.desktop` | `https://deniai.app` |
 
-接続先はビルド時の既定値と、開発用の環境変数 `DENI_AI_BASE_URL` で決める。
+接続先はビルド時の既定値と、開発用の環境変数 `DENI_AI_BASE_URL` で決める（v8 が
+`deniai.app` に移ったので、`beta.deniai.app` は使わない）。
+
+更新のチャネルはアプリごとに決まり、設定では変えられない。canary と stable は別のアプリとして
+並んで入るため、一方からもう一方へは更新できない。canary の成果物はフィードに
+`canary-windows-x86_64` という専用のキーで載せる。同じ canary フィードを読む Tauri 版が、
+自分の更新として取り込まないようにするため。
 
 ## 7. 進め方
 

@@ -4,6 +4,8 @@ on:
   push:
     tags:
       - "v*"
+      # The native canary: release-native-canary.yml.
+      - "!v*-canary.*"
 
 concurrency:
   group: release-desktop-${{ github.ref }}

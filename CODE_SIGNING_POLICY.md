@@ -36,6 +36,9 @@ the project team or release authority changes.
 - Only this project's own Windows release artifacts are submitted to SignPath
   for Authenticode signing.
 - Stable releases are created from version tags matching `v*`.
+- Canary pre-releases of the native app (`v*-canary.*`) are not submitted for
+  Authenticode signing. Their installers carry the project's update signature
+  (minisign) only.
 - The project does not publish hidden system modifications, bundled malware, or
   security-circumvention features as part of signed releases.
 - Unsupported destinations are opened in the system browser instead of being

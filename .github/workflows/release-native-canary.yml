@@ -1,0 +1,102 @@
+# Builds the native (GPUI) canary for Windows x64 and puts it in a *draft*
+# pre-release. Nothing is public until someone publishes the draft by hand.
+#
+# Before running it:
+# - bump `version` in native/Cargo.toml (1.0.0-canary.N) and commit
+# - repository variable `DENI_AI_CLIENT_ID`: the public OAuth client of the
+#   desktop app on https://deniai.app
+# - secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`
+#   (the minisign key the app checks updates against)
+
+name: release-native-canary
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: release-native-canary
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Windows x64
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Read and check the version
+        id: meta
+        env:
+          DENI_AI_CLIENT_ID: ${{ vars.DENI_AI_CLIENT_ID }}
+        run: |
+          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' native/Cargo.toml | head -n 1)"
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-canary\.[0-9]+$ ]]; then
+            echo "::error::native/Cargo.toml has ${VERSION}, not a canary version"
+            exit 1
+          fi
+          if gh release view "v${VERSION}" > /dev/null 2>&1; then
+            echo "::error::v${VERSION} already exists: bump the version in native/Cargo.toml"
+            exit 1
+          fi
+          if [[ -z "$DENI_AI_CLIENT_ID" ]]; then
+            echo "::error::the repository variable DENI_AI_CLIENT_ID is not set"
+            exit 1
+          fi
+          echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          key: release
+          workspaces: ./native -> target
+
+      - name: Test
+        working-directory: native
+        run: cargo test --workspace --locked
+
+      - name: Install cargo-packager
+        run: cargo install cargo-packager --version 0.11.8 --locked
+
+      - name: Build the installer
+        env:
+          DENI_AI_CLIENT_ID: ${{ vars.DENI_AI_CLIENT_ID }}
+        run: node native/packaging/package.mjs --channel canary
+
+      - name: Install the signing tool
+        run: pnpm install --frozen-lockfile
+
+      - name: Sign the installer for updates
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          INSTALLER="$(ls native/target/packages/*-setup.exe)"
+          pnpm exec tauri signer sign --app-version "${TAG#v}" "$INSTALLER"
+          node native/packaging/latest-json.mjs --channel canary --tag "$TAG" "$INSTALLER"
+
+      - name: Create the draft pre-release
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          gh release create "$TAG" --draft --prerelease --target "$GITHUB_SHA" \
+            --title "Deni AI Canary ${TAG#v}" \
+            --notes "Windows x64. Installs next to Deni AI as \"Deni AI Canary\"." \
+            native/target/packages/*-setup.exe \
+            native/target/packages/*-setup.exe.sig \
+            native/target/packages/latest.json

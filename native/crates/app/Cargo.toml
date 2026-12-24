@@ -9,9 +9,9 @@ publish.workspace = true
 base64 = "0.22.1"
 chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }
 chrono-tz = "0.10.4"
-deni-api = { version = "0.1.0", path = "../deni-api" }
-deni-auth = { version = "0.1.0", path = "../deni-auth" }
-desktop-shell = { version = "0.1.0", path = "../desktop-shell" }
+deni-api = { path = "../deni-api" }
+deni-auth = { path = "../deni-auth" }
+desktop-shell = { path = "../desktop-shell" }
 futures = "0.3.34"
 gpui-kit = { version = "=0.9.1", features = ["speech", "syntect"] }
 serde = { version = "1.0.229", features = ["derive"] }
@@ -29,6 +29,9 @@ windows = { version = "0.62.2", features = [
   "Media_SpeechSynthesis",
   "Storage_Streams",
 ] }
+
+[target."cfg(windows)".build-dependencies]
+winresource = "0.1.34"
 
 [lints]
 workspace = true

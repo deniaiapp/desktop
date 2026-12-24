@@ -66,9 +66,9 @@ Requires Rust 1.90+ and the v8 web app (`deni-ai-new`). Against a local server:
 
 | Variable | Effect |
 | --- | --- |
-| `DENI_AI_BASE_URL` | Server origin (default `https://beta.deniai.app`) |
+| `DENI_AI_BASE_URL` | Server origin (default `https://deniai.app`) |
 | `DENI_AI_CLIENT_ID` | OAuth client id; release builds take it at compile time |
-| `DENI_AI_PROFILE=<name>` | Keep tokens in a separate keychain entry (a second test account) |
+| `DENI_AI_PROFILE=<name>` | A second test account: its own keychain entry, running next to the first |
 | `DENI_AI_CHANNEL=canary` | Build time: the canary flavor (own settings folder, single-instance pipe, login item) |
 | `DENI_AI_THEME=light\|dark` | Override the theme setting and the OS appearance |
 | `DENI_AI_LANGUAGE=en\|ja` | Override the language setting and the OS language |
@@ -82,6 +82,39 @@ Requires Rust 1.90+ and the v8 web app (`deni-ai-new`). Against a local server:
 To run a test build next to an installed or running app without the
 single-instance handoff, build the canary flavor into its own target folder:
 `DENI_AI_CHANNEL=canary CARGO_TARGET_DIR=target-canary cargo build -p deni-ai`.
+
+## Packaging and releases
+
+Windows x64 only so far. The installer is NSIS, for the current user, made with
+[cargo-packager](https://github.com/crabnebula-dev/cargo-packager):
+
+```bash
+cargo install cargo-packager --version 0.11.8 --locked
+DENI_AI_CLIENT_ID=<client id> node packaging/package.mjs --channel canary
+```
+
+It lands in `target/packages`. Canary installs as "Deni AI Canary" next to
+"Deni AI", with its own settings, login item, shortcuts and updates.
+
+To release a canary:
+
+1. Raise `version` in `Cargo.toml` (`1.0.0-canary.N`), run a build so that
+   `Cargo.lock` follows, commit and push.
+2. Run the `release-native-canary` workflow by hand. It tests, builds, signs the
+   installer for updates and creates a **draft** pre-release with `latest.json`.
+3. Install the draft's installer, check it, and publish the draft. The update
+   feed serves it from then on.
+
+The workflow needs the repository variable `DENI_AI_CLIENT_ID` (the desktop
+OAuth client registered on `https://deniai.app`) and the two
+`TAURI_SIGNING_PRIVATE_KEY*` secrets. Canary installers have no Authenticode
+signature, so SmartScreen warns about them.
+
+An installed app checks the feed of its own channel. Canary artifacts are listed
+as `canary-windows-x86_64`, a key the Tauri app does not know: it reads the
+same feed and would otherwise install the canary next to itself.
+
+## Tokens and examples
 
 Tokens are stored in the OS keychain under `app.deniai.desktop`, one entry per
 server origin (`<origin>#<profile>` with `DENI_AI_PROFILE`). Two examples help when working on the API:

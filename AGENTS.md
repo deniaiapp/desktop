@@ -13,8 +13,8 @@ This repository is a small Tauri desktop shell for `https://deniai.app/chat`.
 
 There is no separate frontend app in this repo; the desktop shell loads the hosted site directly.
 
-A native rewrite (GPUI, no WebView) is in progress next to it and does not
-affect the Tauri build or its release workflows:
+A native rewrite (GPUI, no WebView) is in progress next to it, with its own
+workflows (`native-ci.yml`, `release-native-canary.yml`):
 
 - `native/`: Cargo workspace of the native app (`crates/deni-api`,
   `crates/deni-auth`, `crates/app` → binary `deni-ai`). See `native/README.md`.

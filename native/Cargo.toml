@@ -3,13 +3,18 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0"
+version = "1.0.0-canary.1"
 edition = "2024"
 license = "MIT"
 publish = false
 
 [workspace.lints.rust]
 unsafe_code = "deny"
+
+# What ships: smaller and faster, at the cost of a slower link.
+[profile.release]
+lto = "thin"
+strip = "symbols"
 
 # Dependencies keep only line tables: backtraces still show file and line,
 # while the PDB and link time shrink. Workspace crates keep full debug info.
