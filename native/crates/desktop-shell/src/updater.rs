@@ -4,6 +4,12 @@
 //! Tauri app ships (`src-tauri/tauri.conf.json`, `plugins.updater.pubkey`), so
 //! the same releases update both apps.
 //!
+//! Which feed: the canary app follows `/canary`, the stable app `/stable`. They
+//! install side by side, so one never updates into the other. The canary feed
+//! is also read by Tauri builds and lists stable releases too, so canary
+//! artifacts have their own keys (`canary-windows-x86_64`), which nothing else
+//! looks up.
+//!
 //! Flow: [`check`] → [`download_and_verify`] (streams to disk while hashing,
 //! deletes the file when the signature does not match) → [`install`] (starts
 //! the installer; the app should quit right after).
@@ -19,7 +25,7 @@ use semver::Version;
 use serde::Deserialize;
 use tokio::io::AsyncWriteExt as _;
 
-use crate::settings::Channel;
+use crate::Flavor;
 
 /// Base64 of the minisign public key file (key id 5705B27773A1F811).
 pub const PUBLIC_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDU3MDVCMjc3NzNBMUY4MTEKUldRUitLRnpkN0lGVjZ0VVgzY1c1QVBHS0lkYVdOL01RMnFMYVFBZzdVQXZZL3czdzN2UlhFaVoK";
@@ -69,8 +75,27 @@ pub struct UpdateInfo {
     pub signature: String,
 }
 
-pub fn feed_url(channel: Channel) -> String {
-    format!("{FEED_BASE}/{}/latest.json", channel.as_str())
+pub fn feed_url(flavor: Flavor) -> String {
+    let feed = match flavor {
+        Flavor::Stable => "stable",
+        Flavor::Canary => "canary",
+    };
+    format!("{FEED_BASE}/{feed}/latest.json")
+}
+
+/// The feed keys this build updates from, the preferred one first. On Windows
+/// the native app installs with NSIS for the current user.
+fn feed_keys(flavor: Flavor) -> Vec<String> {
+    let Some(platform) = platform_key() else {
+        return Vec::new();
+    };
+    match flavor {
+        Flavor::Canary => vec![format!("canary-{platform}")],
+        Flavor::Stable if cfg!(target_os = "windows") => {
+            vec![format!("{platform}-nsis"), platform.to_string()]
+        }
+        Flavor::Stable => vec![platform.to_string()],
+    }
 }
 
 /// The feed key for this build: the same targets Tauri uses
@@ -92,11 +117,12 @@ pub fn platform_key_for(os: &str, arch: &str) -> Option<&'static str> {
     })
 }
 
-/// The update for `target`, when the feed has a newer version than `current`.
+/// The update for the first of `targets` the feed has, when its version is newer
+/// than `current`.
 pub fn select(
     manifest: &Manifest,
     current: &str,
-    target: &str,
+    targets: &[impl AsRef<str>],
 ) -> Result<Option<UpdateInfo>, UpdateError> {
     let parse = |value: &str| Version::parse(value.trim_start_matches('v'));
     let latest = parse(&manifest.version).map_err(|error| UpdateError::Feed(error.to_string()))?;
@@ -104,7 +130,10 @@ pub fn select(
     if latest <= current {
         return Ok(None);
     }
-    let Some(platform) = manifest.platforms.get(target) else {
+    let Some((target, platform)) = targets.iter().find_map(|target| {
+        let target = target.as_ref();
+        Some((target, manifest.platforms.get(target)?))
+    }) else {
         return Ok(None);
     };
     Ok(Some(UpdateInfo {
@@ -126,12 +155,13 @@ fn client() -> Result<reqwest::Client, UpdateError> {
 }
 
 /// Asks the feed whether a newer version exists for this platform.
-pub async fn check(channel: Channel, current: &str) -> Result<Option<UpdateInfo>, UpdateError> {
-    let Some(target) = platform_key() else {
+pub async fn check(flavor: Flavor, current: &str) -> Result<Option<UpdateInfo>, UpdateError> {
+    let targets = feed_keys(flavor);
+    if targets.is_empty() {
         return Ok(None);
-    };
+    }
     let response = client()?
-        .get(feed_url(channel))
+        .get(feed_url(flavor))
         .send()
         .await
         .map_err(|error| UpdateError::Network(error.to_string()))?;
@@ -148,7 +178,7 @@ pub async fn check(channel: Channel, current: &str) -> Result<Option<UpdateInfo>
         .map_err(|error| UpdateError::Network(error.to_string()))?;
     let manifest: Manifest =
         serde_json::from_slice(&bytes).map_err(|error| UpdateError::Feed(error.to_string()))?;
-    select(&manifest, current, target)
+    select(&manifest, current, &targets)
 }
 
 fn decode_public_key(base64_key: &str) -> Result<PublicKey, UpdateError> {
@@ -255,7 +285,7 @@ fn extension(target: &str, head: &[u8]) -> &'static str {
         "-setup.exe"
     } else if head.starts_with(&[0x1F, 0x8B]) {
         ".app.tar.gz"
-    } else if target.starts_with("linux") {
+    } else if target.contains("linux") {
         ".AppImage"
     } else {
         ".bin"
@@ -279,7 +309,9 @@ pub fn install(path: &Path) -> Result<(), UpdateError> {
             .arg("/passive")
             .spawn()?;
     } else if name.ends_with(".exe") {
-        Command::new(path).arg("/S").spawn()?;
+        // Shows progress without questions, leaves the shortcuts as they are and
+        // starts the app again.
+        Command::new(path).args(["/P", "/NS", "/R"]).spawn()?;
     } else {
         return Err(UpdateError::Unsupported);
     }
@@ -298,7 +330,7 @@ mod tests {
     fn parses_the_feed_and_selects_this_platform() {
         let manifest = fixture();
         assert!(manifest.platforms.contains_key("windows-x86_64"));
-        let update = select(&manifest, "0.1.0", "windows-x86_64")
+        let update = select(&manifest, "0.1.0", &["windows-x86_64"])
             .unwrap()
             .unwrap();
         assert_eq!(update.target, "windows-x86_64");
@@ -310,16 +342,46 @@ mod tests {
     fn compares_versions() {
         let manifest = fixture();
         let latest = manifest.version.clone();
-        assert_eq!(select(&manifest, &latest, "windows-x86_64").unwrap(), None);
-        assert_eq!(select(&manifest, "99.0.0", "windows-x86_64").unwrap(), None);
+        assert_eq!(
+            select(&manifest, &latest, &["windows-x86_64"]).unwrap(),
+            None
+        );
+        assert_eq!(
+            select(&manifest, "99.0.0", &["windows-x86_64"]).unwrap(),
+            None
+        );
         assert!(
-            select(&manifest, &format!("v{latest}-beta.1"), "windows-x86_64")
+            select(&manifest, &format!("v{latest}-beta.1"), &["windows-x86_64"])
                 .unwrap()
                 .is_some(),
             "a pre-release of the same version is older"
         );
-        assert_eq!(select(&manifest, "0.1.0", "plan9-x86_64").unwrap(), None);
-        assert!(select(&manifest, "not-a-version", "windows-x86_64").is_err());
+        assert_eq!(select(&manifest, "0.1.0", &["plan9-x86_64"]).unwrap(), None);
+        assert!(select(&manifest, "not-a-version", &["windows-x86_64"]).is_err());
+    }
+
+    #[test]
+    fn a_canary_release_reaches_canary_apps_only() {
+        let manifest: Manifest = serde_json::from_str(
+            r#"{ "version": "1.0.0-canary.2", "platforms": {
+                "canary-windows-x86_64": { "signature": "", "url": "https://example.com/a" }
+            } }"#,
+        )
+        .unwrap();
+        let canary = ["canary-windows-x86_64"];
+        let found = |current, targets: &[&str]| {
+            select(&manifest, current, targets)
+                .unwrap()
+                .map(|update| update.target)
+        };
+        assert_eq!(found("1.0.0-canary.1", &canary).as_deref(), Some(canary[0]));
+        assert_eq!(found("1.0.0-canary.2", &canary), None);
+        assert_eq!(
+            found("0.4.0", &["windows-x86_64-nsis", "windows-x86_64"]),
+            None
+        );
+        // The stable feed, by contrast, has nothing for a canary app.
+        assert_eq!(select(&fixture(), "0.1.0", &canary).unwrap(), None);
     }
 
     #[test]
@@ -450,8 +512,7 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn real_feed_artifact_verifies() {
-        // On Windows x64 this is the MSI the feed lists for windows-x86_64.
-        let info = check(Channel::Stable, "0.0.1").await.unwrap().unwrap();
+        let info = check(Flavor::Stable, "0.0.1").await.unwrap().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let path = download_and_verify(&info, dir.path()).await.unwrap();
         println!(

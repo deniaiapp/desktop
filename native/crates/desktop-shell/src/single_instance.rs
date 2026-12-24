@@ -53,8 +53,18 @@ fn socket_name(id: &str) -> io::Result<Name<'static>> {
 
 /// Becomes the running instance, or forwards `args` to the one already
 /// running and returns [`SingleInstanceError::AlreadyRunning`].
-pub fn acquire(flavor: Flavor, args: Vec<String>) -> Result<Instance, SingleInstanceError> {
-    acquire_with_id(flavor.identifier(), args)
+///
+/// A `profile` (a second account, for testing) is an instance of its own.
+pub fn acquire(
+    flavor: Flavor,
+    profile: Option<&str>,
+    args: Vec<String>,
+) -> Result<Instance, SingleInstanceError> {
+    let id = flavor.identifier();
+    match profile {
+        Some(profile) => acquire_with_id(&format!("{id}.{profile}"), args),
+        None => acquire_with_id(id, args),
+    }
 }
 
 pub(crate) fn acquire_with_id(

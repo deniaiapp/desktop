@@ -8,16 +8,17 @@ use std::time::Duration;
 
 use desktop_shell::Flavor;
 use desktop_shell::autostart::Autostart;
-use desktop_shell::hotkey::GlobalShortcut;
+use desktop_shell::hotkey::{GlobalShortcut, ShortcutError};
 use desktop_shell::settings::{
     DesktopSettings, SettingsStore, ThemePreference, ThemePreset, WindowState,
 };
 use desktop_shell::single_instance::{self, Instance, SingleInstanceError};
-use desktop_shell::tray::{Tray, TrayEvent};
+use desktop_shell::tray::{Tray, TrayEvent, TrayLabels};
 use desktop_shell::updater::{self, UpdateInfo};
 use gpui_kit::component::ThemeMode;
 use gpui_kit::*;
 
+use crate::config::Config;
 use crate::i18n::{tr, trf};
 use crate::runtime::io;
 use crate::shell::NewChat;
@@ -62,10 +63,28 @@ pub fn flavor() -> Flavor {
     }
 }
 
+fn tray_labels() -> TrayLabels {
+    TrayLabels {
+        open: trf("Open {name}", &[("name", flavor().product_name())]).into(),
+        new_chat: tr("New Chat").into(),
+        launch_at_login: tr("Launch at login").into(),
+        quit: tr("Quit").into(),
+    }
+}
+
+fn shortcut_error_text(error: &ShortcutError) -> String {
+    match error {
+        ShortcutError::InUse => tr("another app uses it").into(),
+        other => other.to_string(),
+    }
+}
+
 /// Becomes the only instance, or hands the launch to the running one and
 /// exits. Call before the app starts.
 pub fn single_instance_or_exit() -> Option<Instance> {
-    match single_instance::acquire(flavor(), std::env::args().skip(1).collect()) {
+    let profile = Config::from_env().profile;
+    let args = std::env::args().skip(1).collect();
+    match single_instance::acquire(flavor(), profile.as_deref(), args) {
         Ok(instance) => Some(instance),
         Err(SingleInstanceError::AlreadyRunning) => std::process::exit(0),
         Err(error) => {
@@ -91,7 +110,8 @@ pub fn init(instance: Option<Instance>, cx: &mut App) {
     if let Some(autostart) = &autostart {
         settings.launch_at_login = autostart.is_enabled();
     }
-    let tray = Tray::new(flavor, settings.launch_at_login)
+    crate::i18n::set_language(settings.language);
+    let tray = Tray::new(flavor, &tray_labels(), settings.launch_at_login)
         .map_err(|error| eprintln!("[deni-ai] tray unavailable: {error}"))
         .ok();
     let mut shortcut = GlobalShortcut::new().ok();
@@ -99,9 +119,8 @@ pub fn init(instance: Option<Instance>, cx: &mut App) {
     if let Some(shortcut) = shortcut.as_mut()
         && let Err(error) = shortcut.set(settings.global_shortcut.as_deref())
     {
-        shortcut_error = Some(error.to_string());
+        shortcut_error = Some(shortcut_error_text(&error));
     }
-    crate::i18n::set_language(settings.language);
     cx.set_global(Desktop {
         flavor,
         store,
@@ -353,13 +372,16 @@ pub fn update_settings(cx: &mut App, edit: impl FnOnce(&mut DesktopSettings)) {
         desktop.shortcut_error = shortcut
             .set(after.global_shortcut.as_deref())
             .err()
-            .map(|error| error.to_string());
+            .map(|error| shortcut_error_text(&error));
     }
     if let Some(store) = &desktop.store {
         let _ = store.save_settings(&desktop.settings);
     }
     if before.language != after.language {
         crate::i18n::set_language(after.language);
+        if let Some(tray) = desktop_mut(cx).and_then(|desktop| desktop.tray.as_ref()) {
+            tray.set_labels(&tray_labels());
+        }
     }
     if before.theme != after.theme || before.theme_preset != after.theme_preset {
         crate::theme::apply(after.theme_preset, None, cx);
@@ -404,17 +426,14 @@ fn set_update(status: UpdateStatus, cx: &mut App) {
 /// Checks the update feed. Versions before 1.0.0 in the feed are the Tauri
 /// app's: the native app never offers them.
 pub fn check_for_updates(manual: bool, cx: &mut App) {
-    let Some(channel) = cx
-        .try_global::<Desktop>()
-        .map(|desktop| desktop.settings.update_channel)
-    else {
+    if cx.try_global::<Desktop>().is_none() {
         return;
-    };
+    }
     if manual {
         set_update(UpdateStatus::Checking, cx);
     }
     let check = io(cx, async move {
-        updater::check(channel, env!("CARGO_PKG_VERSION")).await
+        updater::check(flavor(), env!("CARGO_PKG_VERSION")).await
     });
     cx.spawn(async move |cx| {
         let result = check.await;

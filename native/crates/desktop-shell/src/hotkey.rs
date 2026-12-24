@@ -7,11 +7,11 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ShortcutError {
-    #[error("「{0}」はショートカットとして使えません")]
+    #[error("{0} is not a shortcut")]
     Invalid(String),
-    #[error("「{0}」には Ctrl・Alt・Shift・Cmd のいずれかが必要です")]
+    #[error("{0} needs Ctrl, Alt, Shift or Cmd")]
     NoModifier(String),
-    #[error("ほかのアプリが使用中です")]
+    #[error("another app uses it")]
     InUse,
     #[error("{0}")]
     Register(String),

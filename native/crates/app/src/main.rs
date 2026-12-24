@@ -230,6 +230,8 @@ fn main() {
                 ..TitleBar::window_options()
             };
             gpui_kit::open_window(options, cx, move |window, cx| {
+                // The title bar is drawn here; the task bar and Alt+Tab show this name.
+                window.set_window_title(desktop::flavor().product_name());
                 desktop::attach_window(window, cx);
                 cx.new(|cx| app::DeniApp::new(config, window, cx))
             })

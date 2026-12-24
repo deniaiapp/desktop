@@ -1,20 +1,20 @@
 //! Where the app connects and as which OAuth client.
 //!
-//! - `DENI_AI_BASE_URL`: the web app's origin. Default per build: canary
-//!   builds talk to `https://beta.deniai.app` while v8 is in beta.
+//! - `DENI_AI_BASE_URL`: the web app's origin, `https://deniai.app` by default.
 //! - `DENI_AI_CLIENT_ID`: the public OAuth client. Release builds get it at
 //!   compile time (`DENI_AI_CLIENT_ID=… cargo build`); the environment
 //!   overrides it for local development against `http://localhost:3000`.
 
 use url::Url;
 
-const DEFAULT_BASE_URL: &str = "https://beta.deniai.app";
+const DEFAULT_BASE_URL: &str = "https://deniai.app";
 
 #[derive(Clone, Debug)]
 pub struct Config {
     pub base_url: Url,
     pub client_id: Option<String>,
-    /// `DENI_AI_PROFILE`: a separate keychain entry, for testing a second account.
+    /// `DENI_AI_PROFILE`: a separate keychain entry and instance, for testing a
+    /// second account next to the first.
     pub profile: Option<String>,
 }
 

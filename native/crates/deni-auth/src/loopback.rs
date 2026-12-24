@@ -64,7 +64,7 @@ impl Loopback {
                     .into_owned()
                     .collect();
                 let ok = params.contains_key("code");
-                let body = page(ok);
+                let body = page(ok, prefers_japanese(&request));
                 let response = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{}",
                     body.len(),
@@ -80,20 +80,37 @@ impl Loopback {
     }
 }
 
-fn page(ok: bool) -> String {
-    let (title, body) = if ok {
-        (
+/// The browser's first language, from its `Accept-Language` header.
+fn prefers_japanese(request: &str) -> bool {
+    request
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.eq_ignore_ascii_case("accept-language"))
+        .is_some_and(|(_, value)| value.trim().to_ascii_lowercase().starts_with("ja"))
+}
+
+fn page(ok: bool, japanese: bool) -> String {
+    let (title, body) = match (ok, japanese) {
+        (true, false) => (
+            "You are signed in to Deni AI Desktop",
+            "Close this tab and go back to Deni AI Desktop.",
+        ),
+        (true, true) => (
             "Deni AI Desktop にサインインしました",
             "このタブを閉じて、Deni AI Desktop に戻ってください。",
-        )
-    } else {
-        (
+        ),
+        (false, false) => (
+            "Couldn't sign in",
+            "Go back to Deni AI Desktop and try again.",
+        ),
+        (false, true) => (
             "サインインできませんでした",
             "Deni AI Desktop に戻って、もう一度お試しください。",
-        )
+        ),
     };
+    let lang = if japanese { "ja" } else { "en" };
     format!(
-        "<!doctype html><html lang=\"ja\"><meta charset=\"utf-8\"><title>{title}</title>\
+        "<!doctype html><html lang=\"{lang}\"><meta charset=\"utf-8\"><title>{title}</title>\
 <body style=\"font-family:system-ui,sans-serif;background:#f5f7fb;color:#13192f;display:grid;place-items:center;height:100vh;margin:0\">\
 <main style=\"text-align:center\"><h1 style=\"font-size:22px\">{title}</h1><p>{body}</p></main></body></html>"
     )
@@ -102,6 +119,22 @@ fn page(ok: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_page_speaks_the_browser_language() {
+        let request = |languages: &str| {
+            format!(
+                "GET /callback?code=a HTTP/1.1\r\nHost: x\r\naccept-language: {languages}\r\n\r\n"
+            )
+        };
+        assert!(prefers_japanese(&request("ja,en-US;q=0.9")));
+        assert!(!prefers_japanese(&request("en-US,ja;q=0.8")));
+        assert!(!prefers_japanese(
+            "GET /callback HTTP/1.1\r\nHost: x\r\n\r\n"
+        ));
+        assert!(page(true, false).contains("lang=\"en\""));
+    }
+
     use tokio::io::AsyncWriteExt;
     use tokio::net::TcpStream;
 

@@ -76,24 +76,6 @@ impl VisualLayout {
     }
 }
 
-/// Which updater feed to follow (`/stable/latest.json` or `/canary/latest.json`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Channel {
-    #[default]
-    Stable,
-    Canary,
-}
-
-impl Channel {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Stable => "stable",
-            Self::Canary => "canary",
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DesktopSettings {
@@ -105,7 +87,6 @@ pub struct DesktopSettings {
     /// Notify when an answer finishes while the window is in the background.
     pub notifications: bool,
     pub theme: ThemePreference,
-    pub update_channel: Channel,
     pub theme_preset: ThemePreset,
     pub language: Language,
     pub visual_layout: VisualLayout,
@@ -139,7 +120,6 @@ impl Default for DesktopSettings {
             global_shortcut: Some(default_shortcut().to_string()),
             notifications: true,
             theme: ThemePreference::System,
-            update_channel: Channel::Stable,
             theme_preset: ThemePreset::Default,
             language: Language::System,
             visual_layout: VisualLayout::Rich,
@@ -242,7 +222,6 @@ mod tests {
             global_shortcut: None,
             notifications: false,
             theme: ThemePreference::Dark,
-            update_channel: Channel::Canary,
             theme_preset: ThemePreset::T3Chat,
             language: Language::Japanese,
             visual_layout: VisualLayout::Simple,

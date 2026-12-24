@@ -1,7 +1,7 @@
 //! What only the desktop app has: launch at login, the tray, the global
 //! shortcut, notifications and updates.
 
-use desktop_shell::settings::{Channel, DesktopSettings, default_shortcut};
+use desktop_shell::settings::{DesktopSettings, default_shortcut};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -9,7 +9,7 @@ use gpui_kit::*;
 use crate::desktop::{self, Desktop, UpdateStatus, update_settings};
 use crate::i18n::{tr, trf};
 use crate::palette::Palette;
-use crate::ui::{self, ButtonExt as _, Choice, Kind, Scale};
+use crate::ui::{self, ButtonExt as _, Kind, Scale};
 
 fn toggle(
     id: &'static str,
@@ -126,37 +126,15 @@ pub fn render(cx: &App) -> impl IntoElement {
         .off(busy)
         .on_click(|_, _, cx| desktop::check_for_updates(true, cx))
     };
-    let updates = v_flex()
-        .gap_4()
-        .child(ui::setting(
-            tr("Channel"),
-            Some(tr("Canary gets new features early and may be unstable.")),
-            ui::select(
-                "channel",
-                tr("Channel"),
-                144.,
-                vec![
-                    Choice::new(Channel::Stable, tr("Stable")),
-                    Choice::new(Channel::Canary, tr("Canary")),
-                ],
-                &settings.update_channel,
-                |channel, _, cx| {
-                    update_settings(cx, |settings| settings.update_channel = channel);
-                    desktop::reset_update_status(cx);
-                },
-                cx,
-            ),
-            p,
-        ))
-        .child(ui::setting(
-            status,
-            None,
-            h_flex()
-                .gap_2()
-                .when(busy, |this| this.child(ui::spinner(16.)))
-                .child(action),
-            p,
-        ));
+    let updates = v_flex().gap_4().child(ui::setting(
+        status,
+        None,
+        h_flex()
+            .gap_2()
+            .when(busy, |this| this.child(ui::spinner(16.)))
+            .child(action),
+        p,
+    ));
 
     v_flex()
         .w_full()

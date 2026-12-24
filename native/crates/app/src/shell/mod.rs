@@ -106,6 +106,7 @@ impl Shell {
             }),
         ];
         let start = Route::Home { project: None };
+        #[cfg_attr(not(debug_assertions), allow(unused_mut))]
         let mut shell = Self {
             sidebar: cx.new(|cx| Sidebar::new(start.clone(), window, cx)),
             header: cx.new(|cx| Header::new(window, cx)),

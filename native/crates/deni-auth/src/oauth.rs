@@ -16,7 +16,7 @@ const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Clone, Debug)]
 pub struct AuthConfig {
-    /// The web app's origin, e.g. `https://beta.deniai.app`.
+    /// The web app's origin, e.g. `https://deniai.app`.
     pub base_url: Url,
     /// The public client registered with `tools:register-oauth-client --native`.
     pub client_id: String,
