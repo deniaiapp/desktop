@@ -43,6 +43,9 @@ struct Shot {
     image: Option<Arc<Image>>,
 }
 
+/// Turns of the wheel are sent together this often.
+const WHEEL_BATCH: Duration = Duration::from_millis(100);
+
 pub struct ComputerPanel {
     computer: Computer,
     files: Vec<WorkspaceNode>,
@@ -74,6 +77,8 @@ pub struct ComputerPanel {
     focus: FocusHandle,
     /// Input goes to the computer in order.
     inputs: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
+    /// How far the wheel has turned since the last input was sent.
+    wheel: Option<(f32, Task<()>)>,
     poll: Option<Task<()>>,
     _data: Subscription,
 }
@@ -110,6 +115,7 @@ impl ComputerPanel {
             files_busy: false,
             focus: cx.focus_handle(),
             inputs: None,
+            wheel: None,
             poll: None,
             _data: cx.observe(&data, |_, _, cx| cx.notify()),
         }
@@ -404,8 +410,22 @@ impl ComputerPanel {
         if self.in_control() {
             // Browsers count down as positive.
             let dy = -f32::from(event.delta.pixel_delta(px(20.)).y);
-            self.input(json!({ "type": "scroll", "dy": dy }), window, cx);
             cx.stop_propagation();
+            // The wheel comes in small steps, each input is a request.
+            if let Some((wheel, _)) = &mut self.wheel {
+                *wheel += dy;
+                return;
+            }
+            let send = cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(WHEEL_BATCH).await;
+                _ = this.update_in(cx, |this, window, cx| {
+                    if let Some((dy, task)) = this.wheel.take() {
+                        task.detach();
+                        this.input(json!({ "type": "scroll", "dy": dy }), window, cx);
+                    }
+                });
+            });
+            self.wheel = Some((dy, send));
         }
     }
 

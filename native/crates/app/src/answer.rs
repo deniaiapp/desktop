@@ -12,8 +12,9 @@ use gpui_kit::AsyncApp;
 
 use crate::runtime::io_stream;
 
-/// Redraw a growing answer at most this often.
-const BATCH: Duration = Duration::from_millis(50);
+/// Redraw a growing answer at most this often. Pieces arrive about every 20 ms;
+/// holding them back for longer makes the text move in visible steps.
+const BATCH: Duration = Duration::from_millis(16);
 
 enum Event {
     /// The server took the request.

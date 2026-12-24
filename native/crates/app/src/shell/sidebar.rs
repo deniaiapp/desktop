@@ -2,6 +2,7 @@
 //! switch, navigation, the chats by folder and age, and the account menu.
 
 use std::collections::HashSet;
+use std::ops::Range;
 
 use chrono::{DateTime, Datelike as _, Local, NaiveDate};
 use deni_api::types::{ChatSummary, Pool};
@@ -33,7 +34,35 @@ pub struct Sidebar {
     /// Width while the edge is dragged.
     dragged_width: Option<f32>,
     konami: usize,
+    /// What the history shows. Only the rows in view are drawn: a long
+    /// history must not slow down every frame.
+    rows: Vec<HistoryRow>,
+    list: ListState,
     _subscriptions: Vec<Subscription>,
+}
+
+/// A row of the history. Rows that are equal are equally high.
+#[derive(Clone, Debug, PartialEq)]
+enum HistoryRow {
+    Empty,
+    Pinned,
+    Folders {
+        first: bool,
+    },
+    NoFolders,
+    Folder(String),
+    LeaveFolder,
+    Age(&'static str),
+    Chat {
+        id: String,
+        tagged: bool,
+    },
+    /// A chat in an open folder.
+    Filed {
+        id: String,
+        tagged: bool,
+        last: bool,
+    },
 }
 
 /// A chat on its way to a folder.
@@ -132,6 +161,8 @@ impl Sidebar {
             account_open: false,
             dragged_width: None,
             konami: 0,
+            rows: Vec::new(),
+            list: ListState::new(0, ListAlignment::Top, px(200.)),
             _subscriptions: subscriptions,
         }
     }
@@ -345,14 +376,104 @@ impl Sidebar {
 
     // ---- Chats ------------------------------------------------------------------------
 
-    fn render_chats(&self, p: Palette, cx: &Context<Self>) -> AnyElement {
-        let store = store(cx);
-        let store = store.read(cx);
+    /// The rows of the history, top to bottom.
+    fn history(&self, cx: &App) -> Vec<HistoryRow> {
+        let store = store(cx).read(cx);
         let chats = &store.chats;
-        let mut rows: Vec<AnyElement> = Vec::new();
-        let heading = |text: SharedString, first: bool| {
+        if chats.is_empty() {
+            return vec![HistoryRow::Empty];
+        }
+        let mut rows = Vec::with_capacity(chats.len() + 8);
+        let row = |chat: &ChatSummary| HistoryRow::Chat {
+            id: chat.id.clone(),
+            tagged: !chat.tags.is_empty(),
+        };
+        if chats.iter().any(|chat| chat.pinned) {
+            rows.push(HistoryRow::Pinned);
+            rows.extend(chats.iter().filter(|chat| chat.pinned).map(row));
+        }
+        rows.push(HistoryRow::Folders {
+            first: rows.is_empty(),
+        });
+        let folders = dialogs::folders(store, cx);
+        if folders.is_empty() {
+            rows.push(HistoryRow::NoFolders);
+        }
+        for folder in folders {
+            let open = self.open_folders.contains(&folder.to_lowercase());
+            if open {
+                let items = in_folder(chats, &folder);
+                let count = items.len();
+                rows.push(HistoryRow::Folder(folder));
+                rows.extend(
+                    items
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, chat)| HistoryRow::Filed {
+                            id: chat.id.clone(),
+                            tagged: !chat.tags.is_empty(),
+                            last: index + 1 == count,
+                        }),
+                );
+            } else {
+                rows.push(HistoryRow::Folder(folder));
+            }
+        }
+        if cx.has_active_drag() {
+            rows.push(HistoryRow::LeaveFolder);
+        }
+        let today = Local::now().date_naive();
+        let loose: Vec<(Age, &ChatSummary)> = chats
+            .iter()
+            .filter(|chat| !chat.pinned && folder_of(chat).is_none())
+            .map(|chat| (Age::of_chat(chat, today), chat))
+            .collect();
+        for (age, label) in Age::ALL {
+            let mut items = loose
+                .iter()
+                .filter(|(of, _)| *of == age)
+                .map(|(_, chat)| row(chat))
+                .peekable();
+            if items.peek().is_some() {
+                rows.push(HistoryRow::Age(label));
+                rows.extend(items);
+            }
+        }
+        rows
+    }
+
+    fn render_chats(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let rows = self.history(cx);
+        if let Some((replaced, count)) = changed_rows(&self.rows, &rows) {
+            self.list.splice(replaced, count);
+        }
+        self.rows = rows;
+        let weak = cx.weak_entity();
+        list(self.list.clone(), move |index, _, cx| {
+            weak.update(cx, |this, cx| this.history_row(index, cx))
+                .unwrap_or_else(|_| div().into_any_element())
+        })
+        .flex_1()
+        .min_h_0()
+        .px_1()
+        .py_2()
+        .into_any_element()
+    }
+
+    fn history_row(&self, index: usize, cx: &Context<Self>) -> AnyElement {
+        let p = Palette::current(cx);
+        let Some(row) = self.rows.get(index) else {
+            return div().into_any_element();
+        };
+        let store = store(cx).read(cx);
+        let chat = |id: &str| {
+            store.chat(id).map_or_else(
+                || div().into_any_element(),
+                |chat| self.chat_row(chat, p, cx),
+            )
+        };
+        let heading = |text: SharedString| {
             div()
-                .when(!first, |this| this.mt_4())
                 .px_2()
                 .pt_2()
                 .pb_1()
@@ -361,119 +482,70 @@ impl Sidebar {
                 .text_color(p.muted_foreground)
                 .child(text)
         };
-        if chats.is_empty() {
-            rows.push(
-                div()
-                    .w_full()
-                    .px_4()
-                    .py_8()
-                    .text_center()
-                    .text_14()
-                    .text_color(p.muted_foreground)
-                    .child(tr("No chats yet"))
-                    .into_any_element(),
-            );
-        }
-        let pinned: Vec<&ChatSummary> = chats.iter().filter(|chat| chat.pinned).collect();
-        if !pinned.is_empty() {
-            rows.push(
-                heading(tr("Pinned").to_uppercase().into(), true)
-                    .text_size(px(11.))
-                    .into_any_element(),
-            );
-            rows.extend(pinned.into_iter().map(|chat| self.chat_row(chat, p, cx)));
-        }
-        if !chats.is_empty() {
-            rows.push(
-                h_flex()
-                    .justify_between()
-                    .when(!rows.is_empty(), |this| this.mt_4())
-                    .px_2()
-                    .py_2()
-                    .child(
-                        div()
-                            .text_12()
-                            .medium()
-                            .text_color(p.muted_foreground)
-                            .child(tr("Folders")),
-                    )
-                    .child(
-                        ui::icon_button(
-                            "new-folder",
-                            Kind::Ghost,
-                            Scale::Xs,
-                            Lucide::Plus,
-                            tr("New Folder"),
-                            cx,
-                        )
-                        .on_click(|_, window, cx| dialogs::new_folder(window, cx)),
-                    )
-                    .into_any_element(),
-            );
-            let folders = dialogs::folders(store, cx);
-            if folders.is_empty() {
-                rows.push(
+        let content = match row {
+            HistoryRow::Empty => div()
+                .w_full()
+                .px_4()
+                .py_8()
+                .text_center()
+                .text_14()
+                .text_color(p.muted_foreground)
+                .child(tr("No chats yet"))
+                .into_any_element(),
+            HistoryRow::Pinned => heading(tr("Pinned").to_uppercase().into())
+                .text_size(px(11.))
+                .into_any_element(),
+            HistoryRow::Folders { first } => h_flex()
+                .justify_between()
+                .when(!first, |this| this.mt_4())
+                .px_2()
+                .py_2()
+                .child(
                     div()
-                        .p_2()
                         .text_12()
+                        .medium()
                         .text_color(p.muted_foreground)
-                        .child(tr("No folders yet"))
-                        .into_any_element(),
-                );
+                        .child(tr("Folders")),
+                )
+                .child(
+                    ui::icon_button(
+                        "new-folder",
+                        Kind::Ghost,
+                        Scale::Xs,
+                        Lucide::Plus,
+                        tr("New Folder"),
+                        cx,
+                    )
+                    .on_click(|_, window, cx| dialogs::new_folder(window, cx)),
+                )
+                .into_any_element(),
+            HistoryRow::NoFolders => div()
+                .p_2()
+                .text_12()
+                .text_color(p.muted_foreground)
+                .child(tr("No folders yet"))
+                .into_any_element(),
+            HistoryRow::Folder(folder) => {
+                self.folder_row(folder, &in_folder(&store.chats, folder), p, cx)
             }
-            for folder in folders {
-                let items: Vec<&ChatSummary> = chats
-                    .iter()
-                    .filter(|chat| {
-                        !chat.pinned
-                            && folder_of(chat)
-                                .is_some_and(|name| name.to_lowercase() == folder.to_lowercase())
-                    })
-                    .collect();
-                rows.push(self.folder_row(&folder, &items, p, cx));
-                if self.open_folders.contains(&folder.to_lowercase()) && !items.is_empty() {
-                    let children: Vec<AnyElement> = items
-                        .into_iter()
-                        .map(|chat| self.chat_row(chat, p, cx))
-                        .collect();
-                    rows.push(
-                        v_flex()
-                            .ml_4()
-                            .pl_2()
-                            .gap_1()
-                            .border_l_1()
-                            .border_color(p.sidebar_border.opacity(0.8))
-                            .children(children)
-                            .into_any_element(),
-                    );
-                }
-            }
-            if cx.has_active_drag() {
-                rows.push(self.leave_folder(p));
-            }
-        }
-        let today = Local::now().date_naive();
-        for (age, label) in Age::ALL {
-            let mut items = chats
-                .iter()
-                .filter(|chat| {
-                    !chat.pinned && folder_of(chat).is_none() && Age::of_chat(chat, today) == age
-                })
-                .peekable();
-            if items.peek().is_some() {
-                rows.push(heading(tr(label), false).into_any_element());
-                rows.extend(items.map(|chat| self.chat_row(chat, p, cx)));
-            }
-        }
+            HistoryRow::LeaveFolder => self.leave_folder(p),
+            HistoryRow::Age(label) => heading(tr(label)).mt_4().into_any_element(),
+            HistoryRow::Chat { id, .. } => chat(id),
+            // Together, the rows of a folder draw one line along their left.
+            HistoryRow::Filed { id, last, .. } => div()
+                .ml_4()
+                .pl_2()
+                .when(!last, |this| this.pb_1())
+                .border_l_1()
+                .border_color(p.sidebar_border.opacity(0.8))
+                .child(chat(id))
+                .into_any_element(),
+        };
+        let joined = matches!(row, HistoryRow::Filed { last: false, .. });
         v_flex()
-            .id("history")
-            .flex_1()
-            .min_h_0()
-            .px_1()
-            .py_2()
-            .gap_0p5()
-            .overflow_y_scroll()
-            .children(rows)
+            .w_full()
+            .when(!joined, |this| this.pb_0p5())
+            .child(content)
             .into_any_element()
     }
 
@@ -837,6 +909,30 @@ fn folder_of(chat: &ChatSummary) -> Option<&str> {
         .filter(|folder| !folder.is_empty())
 }
 
+fn in_folder<'a>(chats: &'a [ChatSummary], folder: &str) -> Vec<&'a ChatSummary> {
+    let folder = folder.to_lowercase();
+    chats
+        .iter()
+        .filter(|chat| {
+            !chat.pinned && folder_of(chat).is_some_and(|name| name.to_lowercase() == folder)
+        })
+        .collect()
+}
+
+/// The part of `old` that differs from `new`, and how many rows replace it.
+pub fn changed_rows<T: PartialEq>(old: &[T], new: &[T]) -> Option<(Range<usize>, usize)> {
+    let same = |(a, b): &(&T, &T)| a == b;
+    let head = old.iter().zip(new).take_while(same).count();
+    let tail = old[head..]
+        .iter()
+        .rev()
+        .zip(new[head..].iter().rev())
+        .take_while(same)
+        .count();
+    let (replaced, count) = (head..old.len() - tail, new.len() - tail - head);
+    (!replaced.is_empty() || count > 0).then_some((replaced, count))
+}
+
 /// A 36px row with an icon and a label.
 pub fn row(
     id: impl Into<ElementId>,
@@ -1045,7 +1141,7 @@ impl Render for Sidebar {
         let body = if matches!(self.route, Route::Run(_)) {
             self.run.clone().into_any_element()
         } else {
-            self.render_chats(p, cx)
+            self.render_chats(cx)
         };
         div()
             .id("sidebar")
@@ -1109,7 +1205,7 @@ impl Sidebar {
 mod tests {
     use chrono::NaiveDate;
 
-    use super::Age;
+    use super::{Age, changed_rows};
 
     #[test]
     fn chats_group_by_age_with_weeks_from_monday() {
@@ -1123,5 +1219,26 @@ mod tests {
         assert_eq!(age("2026-12-20"), Age::ThisMonth);
         assert_eq!(age("2026-11-30"), Age::ThisYear);
         assert_eq!(age("2025-12-23"), Age::Older);
+    }
+
+    #[test]
+    fn only_the_rows_that_changed_are_replaced() {
+        let old = ["today", "a", "b", "older", "c"];
+        assert_eq!(changed_rows(&old, &old), None);
+        // A new chat on top.
+        let new = ["today", "new", "a", "b", "older", "c"];
+        assert_eq!(changed_rows(&old, &new), Some((1..1, 1)));
+        // One deleted, one renamed.
+        assert_eq!(
+            changed_rows(&old, &["today", "b", "older", "c"]),
+            Some((1..2, 0))
+        );
+        assert_eq!(
+            changed_rows(&old, &["today", "a", "x", "older", "c"]),
+            Some((2..3, 1))
+        );
+        // Repeated rows are not counted from both ends.
+        assert_eq!(changed_rows(&["a"], &["a", "a"]), Some((1..1, 1)));
+        assert_eq!(changed_rows(&old, &[]), Some((0..5, 0)));
     }
 }

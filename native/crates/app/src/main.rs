@@ -13,6 +13,8 @@ mod desktop;
 mod errors;
 mod export;
 mod fonts;
+#[cfg(feature = "frames")]
+mod frames;
 mod i18n;
 mod motion;
 mod pages;
@@ -21,6 +23,7 @@ mod read_aloud;
 mod rich;
 mod run;
 mod runtime;
+mod scroll;
 mod services;
 mod shell;
 mod store;
@@ -200,6 +203,10 @@ impl AssetSource for AppAssets {
     }
 }
 
+/// Every frame allocates its elements anew, which the Windows heap is slow at.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() {
     let config = config::Config::from_env();
     // A second launch hands over to the running app (which comes forward) and exits.
@@ -208,6 +215,8 @@ fn main() {
         .with_assets(AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            #[cfg(feature = "frames")]
+            frames::watch(cx);
             fonts::register(cx);
             desktop::init(instance, cx);
             theme::install(cx);
@@ -227,6 +236,9 @@ fn main() {
                 ),
                 window_min_size: Some(size(px(720.), px(480.))),
                 focus: !background,
+                // GPUI draws at 30 fps while another window is active, but this
+                // one may be scrolled or stream an answer next to it.
+                inactive_frame_interval: None,
                 ..TitleBar::window_options()
             };
             gpui_kit::open_window(options, cx, move |window, cx| {

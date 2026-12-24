@@ -26,6 +26,7 @@ use crate::chat::message::{self, Actions, MessageEvent, MessageView, Redo};
 use crate::i18n::{tr, trf};
 use crate::palette::Palette;
 use crate::runtime::io;
+use crate::shell::sidebar::changed_rows;
 use crate::store::{self, Route, SettingsPage, navigate, open_web, request, store};
 use crate::ui::{self, Kind, MenuItem, Scale, Tone, Type as _};
 
@@ -784,20 +785,11 @@ impl ChatView {
 
     /// Replaces only the rows that changed, so the scroll position holds.
     fn set_rows(&mut self, rows: Vec<Row>, cx: &mut Context<Self>) {
-        let same = |(a, b): &(&Row, &Row)| a == b;
-        let head = self.rows.iter().zip(&rows).take_while(same).count();
-        let tail = self.rows[head..]
-            .iter()
-            .rev()
-            .zip(rows[head..].iter().rev())
-            .take_while(same)
-            .count();
-        let (old, new) = (self.rows.len(), rows.len());
+        let changed = changed_rows(&self.rows, &rows);
         self.rows = rows;
-        if head + tail < old || head + tail < new {
-            self.scroller.update(cx, |scroller, cx| {
-                scroller.splice(head..old - tail, new - tail - head, cx);
-            });
+        if let Some((replaced, count)) = changed {
+            self.scroller
+                .update(cx, |scroller, cx| scroller.splice(replaced, count, cx));
         }
     }
 

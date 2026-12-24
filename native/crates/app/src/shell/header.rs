@@ -12,7 +12,7 @@ use crate::i18n::{is_japanese, msg, tr, trf};
 use crate::motion::announce;
 use crate::palette::Palette;
 use crate::shell::ToggleSidebar;
-use crate::store::open_web;
+use crate::store::{open_web, store};
 use crate::ui::{self, Kind, Scale, Type as _};
 
 pub const HEIGHT: f32 = 48.;
@@ -64,6 +64,7 @@ pub struct Header {
     /// A page of Run is open.
     run: bool,
     _rotation: Task<()>,
+    _store: Subscription,
 }
 
 impl Header {
@@ -88,6 +89,8 @@ impl Header {
             turns: 0,
             run: false,
             _rotation: rotation,
+            // It says when Run is read-only.
+            _store: cx.observe(&store(cx), |_, _, cx| cx.notify()),
         }
     }
 

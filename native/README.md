@@ -125,6 +125,21 @@ server origin (`<origin>#<profile>` with `DENI_AI_PROFILE`). Two examples help w
   with the saved token and prints when each stream chunk arrives
   (`CHAT_ID=<id>` continues an existing chat).
 
+## Frame times
+
+Every frame on a 165 Hz display has 6 ms. `--features frames` prints how long
+they take (`crates/app/src/frames.rs`); measure a release build with a long
+history and a long chat:
+
+```bash
+cargo run --release -p deni-ai --features frames
+```
+
+GPUI draws the whole window again whenever anything in it moves. So long lists
+draw only the rows in view (`list`), and the sidebar and header are `.cached()`:
+they are drawn again only after their own `cx.notify()` or
+`cx.refresh_windows()`, and must observe whatever they show.
+
 Checks: `cargo fmt`, `cargo clippy --workspace --all-targets`,
 `cargo test --workspace`.
 

@@ -310,7 +310,7 @@ impl DeniApp {
 }
 
 impl Render for DeniApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::current(cx);
         let content = match &self.state {
             State::Ready(shell) => shell.clone().into_any_element(),
@@ -321,6 +321,7 @@ impl Render for DeniApp {
             .bg(p.sidebar)
             .text_color(p.foreground)
             .font(crate::fonts::with_fallbacks(cx.theme_font_family()))
+            .child(crate::scroll::smooth_wheel(window, cx))
             .child(content)
     }
 }

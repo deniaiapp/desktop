@@ -327,9 +327,23 @@ impl Render for Shell {
             _ => self.home.clone().into(),
         };
         // In a narrow window the conversation needs the room.
-        let sidebar = self.sidebar_open && window.viewport_size().width > px(560.);
-        let shown = crate::motion::sidebar(sidebar, window, cx);
+        let open = self.sidebar_open && window.viewport_size().width > px(560.);
+        let shown = crate::motion::sidebar(open, window, cx);
         let width = self.sidebar.read(cx).width(window, cx);
+        // Neither changes while the page next to it scrolls or streams, so the
+        // last picture is kept until they ask to be drawn again.
+        let sidebar = self.sidebar.clone().cached(
+            StyleRefinement::default()
+                .w(px(width))
+                .h_full()
+                .flex_shrink_0(),
+        );
+        let header = self.header.clone().cached(
+            StyleRefinement::default()
+                .w_full()
+                .h(px(header::HEIGHT))
+                .flex_shrink_0(),
+        );
         div()
             .id("shell")
             .key_context("Shell")
@@ -346,9 +360,14 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.drop_files(paths, cx)))
-            .when(shown >= 1., |this| this.child(self.sidebar.clone()))
             // On its way in or out, it slides past the window's edge.
-            .when(shown > 0. && shown < 1., |this| {
+            .map(|this| {
+                if shown <= 0. {
+                    return this;
+                }
+                if shown >= 1. {
+                    return this.child(sidebar);
+                }
                 this.child(
                     div()
                         .relative()
@@ -363,7 +382,7 @@ impl Render for Shell {
                                 .right_0()
                                 .h_full()
                                 .w(px(width))
-                                .child(self.sidebar.clone()),
+                                .child(sidebar),
                         ),
                 )
             })
@@ -384,7 +403,7 @@ impl Render for Shell {
                             .shadow(p.shadow_sm())
                             .bg(p.background)
                             .text_color(p.foreground)
-                            .child(self.header.clone())
+                            .child(header)
                             .child(div().flex_1().min_h_0().w_full().child(body)),
                     ),
             )
