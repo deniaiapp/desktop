@@ -6,9 +6,13 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
 
 use crate::oauth::AuthError;
+
+/// How long the page is served after the callback arrived.
+const LINGER: Duration = Duration::from_secs(5);
 
 pub struct Loopback {
     listener: TcpListener,
@@ -30,54 +34,76 @@ impl Loopback {
         })
     }
 
-    /// Waits for the callback. Other requests (the browser's favicon probe)
-    /// get a 404 and the wait continues.
+    /// Waits for the callback. Other requests (the browser's favicon probe) get
+    /// a 404 and the wait continues. Every connection is served on its own: a
+    /// browser may open one ahead of time and send nothing on it. The page stays
+    /// available for a moment afterwards, for a browser that asks twice.
     pub async fn wait(self, timeout: Duration) -> Result<HashMap<String, String>, AuthError> {
-        tokio::time::timeout(timeout, async {
-            loop {
-                let (mut socket, _) = self
-                    .listener
-                    .accept()
-                    .await
-                    .map_err(|error| AuthError::Loopback(error.to_string()))?;
-                let mut buffer = vec![0u8; 8192];
-                let read = socket
-                    .read(&mut buffer)
-                    .await
-                    .map_err(|error| AuthError::Loopback(error.to_string()))?;
-                let request = String::from_utf8_lossy(&buffer[..read]);
-                let target = request
-                    .lines()
-                    .next()
-                    .and_then(|line| line.strip_prefix("GET "))
-                    .and_then(|line| line.split(' ').next())
-                    .unwrap_or_default();
-                let Some(query) = target.strip_prefix("/callback?").or_else(|| {
-                    (target == "/callback").then_some("")
-                }) else {
-                    let _ = socket
-                        .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                        .await;
-                    continue;
-                };
-                let params: HashMap<String, String> = url::form_urlencoded::parse(query.as_bytes())
-                    .into_owned()
-                    .collect();
-                let ok = params.contains_key("code");
-                let body = page(ok, prefers_japanese(&request));
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{}",
-                    body.len(),
-                    body
-                );
-                let _ = socket.write_all(response.as_bytes()).await;
-                let _ = socket.shutdown().await;
-                return Ok(params);
+        let (sender, mut callbacks) = mpsc::channel(1);
+        let listener = self.listener;
+        let server = StopOnDrop(tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                let sender = sender.clone();
+                tokio::spawn(async move {
+                    if let Some(params) = serve(socket).await {
+                        let _ = sender.try_send(params);
+                    }
+                });
             }
-        })
-        .await
-        .map_err(|_| AuthError::TimedOut)?
+        }));
+        let received = tokio::time::timeout(timeout, callbacks.recv()).await;
+        if received.is_ok() {
+            tokio::spawn(async move {
+                tokio::time::sleep(LINGER).await;
+                drop(server);
+            });
+        }
+        received
+            .map_err(|_| AuthError::TimedOut)?
+            .ok_or_else(|| AuthError::Loopback("the listener stopped".into()))
     }
+}
+
+/// Stops listening when the wait ends, also when the sign-in is given up.
+struct StopOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Answers one request; the query when it was the callback.
+async fn serve(mut socket: TcpStream) -> Option<HashMap<String, String>> {
+    let mut buffer = vec![0u8; 8192];
+    let read = socket.read(&mut buffer).await.ok()?;
+    let request = String::from_utf8_lossy(&buffer[..read]);
+    let target = request
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("GET "))
+        .and_then(|line| line.split(' ').next())
+        .unwrap_or_default();
+    let Some(query) = target
+        .strip_prefix("/callback?")
+        .or_else(|| (target == "/callback").then_some(""))
+    else {
+        let _ = socket
+            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await;
+        return None;
+    };
+    let params: HashMap<String, String> = url::form_urlencoded::parse(query.as_bytes())
+        .into_owned()
+        .collect();
+    let body = page(params.contains_key("code"), prefers_japanese(&request));
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}",
+        body.len(),
+    );
+    let _ = socket.write_all(response.as_bytes()).await;
+    let _ = socket.shutdown().await;
+    Some(params)
 }
 
 /// The browser's first language, from its `Accept-Language` header.
@@ -135,9 +161,6 @@ mod tests {
         assert!(page(true, false).contains("lang=\"en\""));
     }
 
-    use tokio::io::AsyncWriteExt;
-    use tokio::net::TcpStream;
-
     #[tokio::test]
     async fn receives_the_callback_and_ignores_other_paths() {
         let loopback = Loopback::bind().await.unwrap();
@@ -149,6 +172,8 @@ mod tests {
             .to_string();
         let waiter = tokio::spawn(loopback.wait(Duration::from_secs(5)));
 
+        // Opened ahead of time, never used.
+        let _idle = TcpStream::connect(&addr).await.unwrap();
         let mut favicon = TcpStream::connect(&addr).await.unwrap();
         favicon
             .write_all(b"GET /favicon.ico HTTP/1.1\r\nHost: x\r\n\r\n")
@@ -167,5 +192,14 @@ mod tests {
             params.get("iss").map(String::as_str),
             Some("http://localhost")
         );
+
+        let mut again = TcpStream::connect(&addr).await.unwrap();
+        again
+            .write_all(b"GET /callback?code=abc&state=xyz HTTP/1.1\r\nHost: x\r\n\r\n")
+            .await
+            .unwrap();
+        let mut page = String::new();
+        again.read_to_string(&mut page).await.unwrap();
+        assert!(page.starts_with("HTTP/1.1 200 OK"));
     }
 }
